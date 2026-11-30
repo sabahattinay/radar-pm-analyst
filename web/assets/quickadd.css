@@ -1,0 +1,17 @@
+/* Quick add box (Ctrl+Space) */
+.qa-back { position: fixed; inset: 0; z-index: 58; background: var(--scrim); display: flex; justify-content: center; align-items: flex-start; padding-top: calc(14vh / var(--z, 1)); }
+.qa { width: 640px; max-width: calc(92vw / var(--z, 1)); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); padding: 14px 16px 12px; animation: qaIn .14s ease; }
+@keyframes qaIn { from { transform: translateY(-6px); opacity: 0; } }
+.qa-row { display: flex; align-items: center; gap: 10px; }
+.qa-row svg { color: var(--accent); width: 20px; height: 20px; }
+.qa-row input { flex: 1; border: 0; background: none; box-shadow: none !important; font-size: 17px; padding: 6px 0; }
+.qa-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 24px; margin: 8px 0 6px 30px; }
+.qa-chips .badge { padding: 2px 9px; font-size: 12px; }
+.qa-chip { border: 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; }
+.qa-chip .qa-x { opacity: 0; margin-left: 2px; }
+.qa-chip:hover .qa-x { opacity: .8; }
+.qa-chip:hover { text-decoration: line-through; }
+.qa-foot { display: flex; gap: 12px; align-items: flex-end; padding-top: 10px; border-top: 1px solid var(--border); }
+.qa-foot b { color: var(--text-2); font-weight: 600; }
+.qa-keys { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.qa-keys kbd, .qa-foot kbd { font: 10.5px var(--font); border: 1px solid var(--border-2); border-radius: 4px; padding: 0 4px; background: var(--panel-2); }

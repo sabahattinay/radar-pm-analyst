@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# local test / demo data
+.test-tmp/
+.demo-home*/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+config.json
+config.json.bak
+.icon-preview.png
+
+# editor / assistant settings
+.claude/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

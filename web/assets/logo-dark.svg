@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Radar mark, dark theme (0.33.0): logo.svg inverted - dark purple tile, light lavender radar -->
+  <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" fill="#2B1752" stroke="#4A3478"/>
+  <path d="M32 32V11A21 21 0 0 1 50.19 21.5Z" fill="#4E3388"/>
+  <g fill="none" stroke="#D9C9FF" stroke-linecap="round">
+    <circle cx="32" cy="32" r="21" stroke-width="3.2"/>
+    <circle cx="32" cy="32" r="11" stroke-width="2.4"/>
+    <path d="M32 32L50.19 21.5" stroke-width="3.2"/>
+  </g>
+  <circle cx="32" cy="32" r="3.2" fill="#D9C9FF"/>
+  <circle cx="20.83" cy="43.17" r="3" fill="#D9C9FF"/>
+</svg>

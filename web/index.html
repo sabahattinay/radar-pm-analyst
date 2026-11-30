@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="pf-key" content="__PF_KEY__">
+<title>Radar</title>
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/soft.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 10l-2 2 2 2"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M4 4h16v12l-4 4H4z"/><path d="M16 20v-4h4M8 9h8M8 13h5"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></symbol>
+  <symbol id="i-focus" viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v6"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7z"/><path d="M19 5v14"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+  <symbol id="i-plane" viewBox="0 0 24 24"><path d="M17.8 19.2L16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="/assets/logo.svg" alt="" class="brand-logo brand-logo-light"><img src="/assets/logo-dark.svg" alt="" class="brand-logo brand-logo-dark">
+      <div><div class="brand-name">Radar</div><div class="brand-sub">Analyst desk · Jira</div></div>
+      <button class="icon-btn nav-toggle" id="navToggle" title="Collapse menu (Ctrl+.)"><svg><use href="#i-sidebar"/></svg></button>
+    </div>
+    <button class="qa-btn" id="qaBtn" title="Quick add (Ctrl+Space)"><svg><use href="#i-plus"/></svg><span>Add task</span><kbd>Ctrl+Space</kbd></button>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot">
+      <div class="pomo idle" id="pomo"></div>
+      <div class="conn" id="connBox"></div>
+      <div class="foot-row">
+        <button class="icon-btn" id="themeToggle" title="Toggle theme"><svg><use href="#i-moon"/></svg></button>
+        <span class="muted small" id="appVersion"></span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="viewTitle">Issues</h1>
+        <p id="viewSub" class="muted"></p>
+      </div>
+      <div class="topbar-actions" id="topActions"></div>
+    </header>
+
+    <!-- ===================== ISSUES ===================== -->
+    <section class="view" id="view-issues">
+      <div class="toolbar">
+        <div class="input-icon grow fsearch"><svg><use href="#i-search"/></svg><input id="fSearch" placeholder="Search key, summary, assignee or description…  ( / )" autocomplete="off"></div>
+        <div class="chips" id="fBoard"></div>
+        <div class="chips" id="fStatus"></div>
+        <div class="chips chips-warn hidden" id="fAhead"></div>
+        <button class="btn" id="fToggle" title="Show or hide all filters (type, assignee, sprint, tag, package…)"></button>
+        <button class="btn" id="fNewBugs" title="Bugs and Defects opened in the last 7 days, newest first"><svg><use href="#i-clock"/></svg>New bugs</button>
+        <button class="btn" id="fViews" title="Saved filter views"><svg><use href="#i-list"/></svg>Views</button>
+      </div>
+      <div class="toolbar toolbar-facets">
+        <div class="fdims" id="fDims"></div>
+        <button class="btn ghost small-btn hidden" id="fClear"><svg><use href="#i-x"/></svg>Clear filters</button>
+      </div>
+      <div class="bulkbar hidden" id="bulkbar">
+        <b id="bulkCount"></b>
+        <button class="btn" id="bulkTake" title="Opens cards on the Tasks board for the selected issues"><svg><use href="#i-board"/></svg>Put on board</button>
+        <button class="btn" id="bulkPkg"><svg><use href="#i-package"/></svg>Add to package</button>
+        <button class="btn" id="bulkTag"><svg><use href="#i-tag"/></svg>Tag</button>
+        <button class="btn" id="bulkEffort"><svg><use href="#i-clock"/></svg>Effort status</button>
+        <span class="grow"></span>
+        <button class="btn ghost" id="bulkClear">Clear selection</button>
+      </div>
+      <div class="table-wrap"><table class="grid" id="issueTable"></table></div>
+      <div class="empty hidden" id="issuesEmpty"></div>
+    </section>
+
+    <!-- ===================== TASKS (filled by tasks.js on first visit) ===================== -->
+    <section class="view" id="view-tasks"></section>
+
+    <!-- ===================== PACKAGES ===================== -->
+    <section class="view" id="view-packages">
+      <div id="pkgList"></div>
+      <div id="pkgDetail" class="hidden"></div>
+    </section>
+
+    <!-- ===================== SETTINGS ===================== -->
+    <!-- ===================== NOTES (filled by notes.js on first visit) ===================== -->
+    <section class="view" id="view-notes"></section>
+
+    <!-- ===================== BOARD (filled by board.js on first visit) ===================== -->
+    <section class="view" id="view-board"></section>
+
+    <!-- ===================== CHANGES (filled by changes.js on first visit) ===================== -->
+    <section class="view" id="view-changes"></section>
+
+    <!-- ===================== CALENDAR (filled by calendar.js on first visit) ===================== -->
+    <section class="view" id="view-calendar"></section>
+
+    <section class="view" id="view-settings">
+      <div class="settings-wrap">
+      <nav class="settings-index" id="sIndex"></nav>
+      <div class="settings">
+        <div class="panel" id="sLookPanel">
+          <h3>Appearance</h3>
+          <p class="muted small">Changes apply at once and are saved on this computer.</p>
+          <div id="sLook"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Jira connection</h3>
+          <p class="muted small">Radar only reads from Jira and never writes anything to it. The token is stored encrypted on this computer, tied to your Windows account.</p>
+          <div class="field"><span>Connection type</span>
+            <div class="chips" id="sAuth" style="align-self:flex-start">
+              <button type="button" data-a="server">Jira Server / Data Center</button>
+              <button type="button" data-a="cloud">Jira Cloud (atlassian.net)</button>
+            </div>
+          </div>
+          <label class="field"><span>Jira address</span><input id="sJiraUrl" placeholder="https://jira.example.com or https://your-site.atlassian.net"></label>
+          <label class="field hidden" id="sEmailRow"><span>Atlassian account e-mail</span>
+            <input id="sEmail" type="email" autocomplete="off" placeholder="you@example.com">
+          </label>
+          <label class="field"><span id="sTokenLabel">Personal access token</span>
+            <input id="sToken" type="password" autocomplete="off" placeholder="Jira › Profile › Personal Access Tokens">
+            <small class="muted" id="sTokenState"></small>
+          </label>
+          <div class="row-gap">
+            <button class="btn primary" id="sSaveJira"><svg><use href="#i-check"/></svg>Save</button>
+            <button class="btn" id="sTestJira">Test connection</button>
+            <button class="btn ghost danger hidden" id="sDelToken">Delete token</button>
+            <span class="small" id="sTestResult"></span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Followed boards</h3>
+          <p class="muted small">Open the board page in your browser and paste the link from the address bar (…RapidBoard.jspa?rapidView=123).</p>
+          <div id="sBoards"></div>
+          <div class="row-gap">
+            <input id="sBoardLink" class="grow" placeholder="Board link or number">
+            <button class="btn" id="sAddBoard"><svg><use href="#i-plus"/></svg>Add board</button>
+          </div>
+          <label class="field inline"><span>On the first sync, fetch issues updated in the last N days</span>
+            <input id="sDays" type="number" min="0" style="width:90px"> <small class="muted">0 = all</small></label>
+        </div>
+
+        <div class="panel">
+          <h3>Follow by JQL</h3>
+          <p class="muted small">For issues that do not show up on a board (bugs not added to a sprint, statuses not in the board columns, other filters). Example: <span class="mono">project in (DEMO, APP)</span> or <span class="mono">project in (DEMO, APP) AND issuetype in (Bug, Defect)</span>. Fetched together with the boards when syncing.</p>
+          <div id="sJql"></div>
+          <label class="field"><span>Name</span><input id="sJqlName" placeholder="e.g. Off-board bugs"></label>
+          <label class="field"><span>JQL</span><textarea id="sJqlText" class="mono" placeholder="project in (DEMO, APP) AND issuetype in (Bug, Defect)"></textarea></label>
+          <div class="row-gap">
+            <button class="btn" id="sJqlTest">Test</button>
+            <button class="btn primary" id="sJqlAdd"><svg><use href="#i-plus"/></svg>Follow</button>
+            <span class="small" id="sJqlResult"></span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Issue types</h3>
+          <p class="muted small">Switched-off types are hidden on the Issues screen and their descriptions are not stored (no disk space used). Issues you added to a package still show on the package screen.</p>
+          <div id="sTypes" class="types"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Hidden issues</h3>
+          <p class="muted small">Issues you never want to see. They leave Issues and Board (your packages keep their lines), and syncs do not bring them back. Hide a single issue by right-clicking it on Issues or Board; hide a whole group with a rule (sent to Jira, so those issues are not even downloaded).</p>
+          <h4 class="set-sub">Rules</h4>
+          <div id="sHideRules"></div>
+          <h4 class="set-sub">Hidden one by one</h4>
+          <div id="sHidden"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Tags</h3>
+          <p class="muted small">Tags live only in Radar and do not touch the labels in Jira.</p>
+          <div id="sTags"></div>
+          <div class="row-gap">
+            <input id="sTagName" class="grow" placeholder="New tag (e.g. waiting for mobile team)">
+            <button class="btn" id="sAddTag"><svg><use href="#i-plus"/></svg>Add</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Tasks: project guess</h3>
+          <p class="muted small">When you use "Put on board" on the Issues screen, the card's project is guessed from the Jira key (APP-32 → DEMO-APP). The project is created if it does not exist; you can change it on the card at any time.</p>
+          <div id="sRules"></div>
+          <div class="row-gap">
+            <input id="sRulePrefix" placeholder="Jira project (e.g. APP)" style="width:170px" autocomplete="off">
+            <input id="sRuleProject" class="grow" placeholder="Task project (e.g. DEMO-APP)" autocomplete="off">
+            <button class="btn" id="sAddRule"><svg><use href="#i-plus"/></svg>Add</button>
+          </div>
+        </div>
+        <div class="panel" id="sGoalPanel">
+          <h3>Tasks: daily goal</h3>
+          <p class="muted small">Ticked tasks count toward the goal (a repeating task counts every time). Shown on the Tasks screen as "Tasks 4/5" and a streak of days that reached the goal.</p>
+          <div id="sGoal"></div>
+        </div>
+        <div class="panel">
+          <h3>Calendars</h3>
+          <p class="muted small">Outlook / Teams and Google calendars on the Calendar screen, read-only, from their ICS links. The links are stored encrypted on this computer.</p>
+          <div class="row-gap"><span class="small" id="sCalState"></span><span class="grow"></span>
+            <button class="btn" id="sCalOpen"><svg><use href="#i-calendar"/></svg>Manage calendars</button></div>
+        </div>
+        <div class="panel" id="sPomoPanel">
+          <h3>Pomodoro</h3>
+          <p class="muted small">The timer sits under the left menu and runs on every screen. For a task use ▶ on its card or right-click › Start pomodoro. Time is kept on this computer; nothing is written to Jira.</p>
+          <div id="sPomo"></div>
+        </div>
+        <div class="panel">
+          <h3>Jira usage</h3>
+          <p class="muted small">Every request Radar sends to Jira is counted here (read-only). Last 14 days and recent syncs.</p>
+          <div id="sUsage"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Storage</h3>
+          <p class="muted small">Descriptions are stored up to 60,000 characters and comments up to 20,000; the last 200 comments per issue are kept. Attachments are not downloaded, only shown as links.</p>
+          <div id="sStorage" class="storage"></div>
+          <div class="row-gap" style="margin-top:10px"><button class="btn" id="sClearCache"><svg><use href="#i-trash"/></svg>Clear comment and attachment cache</button></div>
+        </div>
+      </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<aside class="drawer" id="drawer"><div class="drawer-inner" id="drawerBody"></div></aside>
+<div class="scrim hidden" id="scrim"></div>
+<div class="toasts" id="toasts"></div>
+<div class="modal-back hidden" id="modalBack"><div class="modal" id="modal"></div></div>
+<div class="menu hidden" id="menu"></div>
+<div class="fpop hidden" id="fpop"></div>
+
+<script src="/assets/app.js"></script>
+<script src="/assets/pomodoro.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+/* Changes screen (loaded with changes.js) */
+.chg-wrap { max-width: 1100px; }
+.chg-day { font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 16px 0 6px; }
+.chg-row { display: flex; align-items: flex-start; gap: 12px; padding: 9px 12px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 6px; cursor: pointer; }
+.chg-row:hover { background: var(--hover); }
+.chg-row.fresh { border-left: 3px solid var(--accent); }
+.chg-time { flex: none; width: 42px; color: var(--muted); font-size: 12.5px; padding-top: 2px; font-variant-numeric: tabular-nums; }
+.chg-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chg-top .k { font-weight: 650; text-decoration: none; color: var(--accent); }
+.chg-sum { color: var(--text); }
+.chg-what { margin-top: 4px; font-size: 13px; color: var(--text-2); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.chg-what svg { width: 13px; height: 13px; color: var(--muted); }
+.chg-old { color: var(--muted); }
