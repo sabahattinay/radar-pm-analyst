@@ -15,9 +15,6 @@ calendar, a personal Kanban board with a pomodoro timer and a Todoist-style quic
 - **Works with Jira Server / Data Center and Jira Cloud.**
 - Windows only, no administrator rights needed, about 190 MB of memory while open.
 
-> Radar is the new name of *Clearance*. If you used Clearance, install Radar over it: your data moves from
-> `%LOCALAPPDATA%\Clearance` to `%LOCALAPPDATA%\Radar` on the first start and the old shortcuts are removed.
-
 ## Features
 
 - **Issues** — Jira-like multi-select filters (type, status, assignee, sprint, resolution, labels, fix version …)
