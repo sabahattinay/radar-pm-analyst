@@ -42,7 +42,7 @@
     ["behind", "Jira behind", "clock", (i) => !!aheadInfo(i),
       "The issue's own Jira status lags behind its Development / Test sub-task; the card sits where the sub-task is"],
     ["recent", "Changed this week", "refresh", (i) => { const d = ageDays(i.updated); return d !== null && d < 7; }, "Changed in Jira in the last 7 days"],
-    ["active", "Active sprint", "board", (i) => (i.sprints || []).some((n) => activeSprintNames().has(n)), "In a sprint that is active now"],
+    ["active", "Active sprint", "board", (i) => (i.sprints || []).some((n) => activeNow.has(n)), "In a sprint that is active now"],
     ["pkg", "In my packages", "package", (i) => i.packages.length > 0, "In one of your packages"],
   ];
   const quickById = (id) => QUICK.find((x) => x[0] === id);
@@ -74,9 +74,11 @@
   const onBoardNow = (i) => { if (colOf(i) !== "done") return true; const d = ageDays(i.updated); return d !== null && d < B.doneDays; };
 
   // the cards that pass every filter except `skip` ("project", "q:<id>" or a dim id) — for the counts
+  let activeNow = new Set();  // the active sprints, worked out once per filtering (the quick toggle reads it)
   function cards(skip) {
     const q = B.q.trim().toLocaleLowerCase("tr");
-    const active = activeSprintNames();
+    const words = q ? q.split(/\s+/) : [];
+    const active = activeNow = activeSprintNames();
     const quick = B.quick.filter((id) => "q:" + id !== skip).map(quickById).filter(Boolean);
     const ds = dims();
     return visibleIssues().filter((i) => {
@@ -84,10 +86,7 @@
       if (skip !== "project" && B.project && i.project !== B.project) return false;
       for (const x of quick) if (!x[3](i)) return false;
       for (const d of ds) if (d.id !== skip && !matchDim(i, d, B.m[d.id], active)) return false;
-      if (q) {
-        const hay = `${i.key} ${i.summary || ""} ${i.assignee || ""}`.toLocaleLowerCase("tr");
-        if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
-      }
+      if (q && !words.every((w) => searchText(i).includes(w))) return false;
       return true;
     });
   }
@@ -117,7 +116,7 @@
       `<button data-p="${esc(v)}" class="${B.project === v ? "active" : ""}">${esc(l)}<span class="n">${pn(v)}</span></button>`).join("");
     const quick = QUICK.map(([id, label, ic, fn, title]) => {
       const on = B.quick.includes(id);
-      const n = cards("q:" + id).filter(fn).length;
+      const n = cards("q:" + id).filter(fn).length;  // cards() refreshes activeNow first
       return `<button class="bq ${on ? "on" : ""}" data-q="${id}" title="${esc(title)}">${icon(on ? "check" : ic)}${esc(label)}<span class="n">${n}</span></button>`;
     }).join("");
     const hiddenDims = dims().filter((d) => !dimShown(d));

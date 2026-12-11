@@ -6,7 +6,7 @@ DATA_NAME = "Radar"  # data and program folder name (%LOCALAPPDATA%\Radar, %LOCA
 LEGACY_NAME = "Clearance"  # name of the earlier public release: its data folder is moved once (see _user_dir)
 APP_ID = "preflight-desk"  # health-check identity and Windows AppUserModelID; kept on purpose so the old and the
                           # new version recognise each other (one copy at a time, taskbar pins keep grouping)
-VERSION = "0.43.0"
+VERSION = "0.69.0"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

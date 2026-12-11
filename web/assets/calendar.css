@@ -99,3 +99,6 @@
 .cal-help summary { cursor: pointer; color: var(--accent); font-weight: 550; }
 .cal-help p { margin: 6px 0; line-height: 1.5; }
 .modal.cal-modal .actions { align-items: center; }
+.cp-acts { flex-wrap: wrap; gap: 6px; }
+.ag-note { display: inline-flex; color: var(--accent); }
+.ag-note svg { width: 14px; height: 14px; }

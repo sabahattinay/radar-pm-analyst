@@ -39,6 +39,17 @@ CREATE TABLE IF NOT EXISTS page_links (
 CREATE TABLE IF NOT EXISTS note_images (
     id TEXT PRIMARY KEY, page_id INTEGER, ext TEXT, bytes INTEGER, created TEXT
 );
+CREATE TABLE IF NOT EXISTS meeting_notes (
+    event_key TEXT PRIMARY KEY, page_id INTEGER, created TEXT    -- calendar event (cal_id|uid|start) -> its note page
+);
+CREATE TABLE IF NOT EXISTS page_tasks (
+    page_id INTEGER, item TEXT, task_id INTEGER, created TEXT,   -- checklist lines already sent to Tasks
+    PRIMARY KEY (page_id, item)
+);
+CREATE TABLE IF NOT EXISTS page_refs (
+    page_id INTEGER, target_id INTEGER, PRIMARY KEY (page_id, target_id)   -- [[page]] links between pages
+);
+CREATE INDEX IF NOT EXISTS ix_refs_target ON page_refs(target_id);
 CREATE INDEX IF NOT EXISTS ix_pages_section ON pages(section_id);
 CREATE INDEX IF NOT EXISTS ix_links_key ON page_links(issue_key);
 CREATE INDEX IF NOT EXISTS ix_images_page ON note_images(page_id);
@@ -105,7 +116,7 @@ KEY_FULL = re.compile(r"^[A-Z][A-Z0-9]{1,14}-\d{1,7}$")
 class _Sanitizer(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.out, self.text, self.images = [], [], []
+        self.out, self.text, self.images, self.refs = [], [], [], []
         self.skip = 0
         self.stack = []
 
@@ -116,6 +127,9 @@ class _Sanitizer(HTMLParser):
             href = a.get("href", "").strip()
             if a.get("data-key") and KEY_FULL.match(a["data-key"]):
                 keep += [("class", "jk"), ("data-key", a["data-key"]), ("href", "#")]
+            elif a.get("data-page", "").isdigit() and len(a["data-page"]) <= 9:
+                keep += [("class", "pl"), ("data-page", a["data-page"]), ("href", "#")]
+                self.refs.append(int(a["data-page"]))
             elif re.match(r"^https?://", href, re.I):
                 keep += [("href", href), ("target", "_blank"), ("rel", "noopener noreferrer")]
         elif tag == "img":
@@ -192,14 +206,23 @@ class _Sanitizer(HTMLParser):
         return "".join(self.out), text, self.images
 
 
-def sanitize(html_in):
-    """-> (clean_html, plain_text, image_ids). Anything not on the allow-list is removed."""
+def _parse(html_in):
     if len(html_in or "") > HTML_MAX:
         raise ValueError("The page is too large (2 million character limit). Split the page.")
     p = _Sanitizer()
     p.feed(html_in or "")
     p.close()
-    return p.result()
+    return p
+
+
+def sanitize(html_in):
+    """-> (clean_html, plain_text, image_ids). Anything not on the allow-list is removed."""
+    return _parse(html_in).result()
+
+
+def page_refs(html_in):
+    """Ids of the pages a page links to with [[page]] links (in order, no repeats)."""
+    return list(dict.fromkeys(_parse(html_in).refs))
 
 
 def _known_projects(con):
@@ -309,6 +332,7 @@ def _delete_pages(con, page_ids):
             files.append(os.path.join(IMG_DIR, f"{r[0]}.{r[1]}"))
         con.execute("DELETE FROM note_images WHERE page_id=?", (pid,))
         con.execute("DELETE FROM page_links WHERE page_id=?", (pid,))
+        con.execute("DELETE FROM page_refs WHERE page_id=? OR target_id=?", (pid, pid))
         con.execute("DELETE FROM pages WHERE id=?", (pid,))
         con.execute("UPDATE tasks SET note_page_id=NULL WHERE note_page_id=?", (pid,))  # a card's linked page
         if fts:
@@ -365,7 +389,11 @@ def get_page(pid):
             return None
         page = dict(row)
         page["keys"] = [r[0] for r in con.execute("SELECT issue_key FROM page_links WHERE page_id=? ORDER BY issue_key", (pid,))]
-        page.pop("text", None)
+        # pages whose [[link]] points here, newest first
+        page["backlinks"] = store._rows(con.execute(
+            "SELECT p.id, p.title, p.icon, p.updated FROM page_refs r JOIN pages p ON p.id=r.page_id "
+            "WHERE r.target_id=? ORDER BY p.updated DESC LIMIT 50", (pid,)))
+        page["words"] = len((page.pop("text", None) or "").split())
         return page
 
 
@@ -376,12 +404,17 @@ def save_page(pid, title=None, html=None):
         if not row:
             raise ValueError("Page not found.")
         title = (row[0] if title is None else title).strip()[:300]
-        clean, text, images = sanitize(row[1] if html is None else html)
+        parsed = _parse(row[1] if html is None else html)
+        clean, text, images = parsed.result()
         keys = extract_keys(title + "\n" + text, _known_projects(con))
         con.execute("UPDATE pages SET title=?, html=?, text=?, updated=? WHERE id=?", (title, clean, text, _now(), pid))
         con.execute("DELETE FROM page_links WHERE page_id=?", (pid,))
         for k in keys:
             con.execute("INSERT OR IGNORE INTO page_links (page_id, issue_key) VALUES (?,?)", (pid, k))
+        con.execute("DELETE FROM page_refs WHERE page_id=?", (pid,))
+        for target in dict.fromkeys(parsed.refs):
+            if target != pid:
+                con.execute("INSERT OR IGNORE INTO page_refs (page_id, target_id) VALUES (?,?)", (pid, target))
         for img in images:  # an image pasted here belongs to this page (deleted with it)
             con.execute("UPDATE note_images SET page_id=? WHERE id=? AND (page_id IS NULL OR page_id=?)", (pid, img, pid))
         if _has_fts(con):
@@ -442,27 +475,54 @@ def _snippet(text, terms, width=70):
     return {"pre": start > 0, "post": start + width < len(text), "parts": [p for p in out if p["t"]]}
 
 
+# notebooks written by the AI agent / made from the calendar: their pages come after the analyst's own notes
+DEMOTED_NOTEBOOKS = ("work log", "meetings")
+TITLE_WEIGHT = 5.0  # a word in the title counts this many times a word in the text
+
+
+def _query(q):
+    """Folded search text -> (FTS5 query, words to mark in the snippet).
+
+    "quoted text" = that exact phrase; a word joined by - . / (DEMO-7245, 3.4) = its parts as a phrase; words of one or
+    two letters match whole words only (no "ga" -> "gate"), longer words also as the start of a word. All must occur."""
+    groups, terms = [], []
+    for m in re.finditer(r'"([^"]*)"?|(\S+)', fold(q)):
+        quoted = m.group(1) is not None
+        parts = [p for p in re.split(r"[^\w]+", m.group(1) if quoted else m.group(2)) if p]
+        if not parts:
+            continue
+        terms += parts
+        prefix = not quoted and len(parts[-1]) > 2
+        groups.append('"' + " ".join(parts) + '"' + ("*" if prefix else ""))
+    return " ".join(groups), list(dict.fromkeys(terms))
+
+
 def search(q, limit=50):
-    terms = [t for t in re.split(r"\s+", fold(q).strip()) if t]
-    terms = [re.sub(r"[^\w]", "", t) for t in terms]
-    terms = [t for t in terms if t]
+    match, terms = _query(q)
     if not terms:
         return []
     with store.connect() as con:
         if _has_fts(con):
-            match = " ".join(f'"{t}"*' for t in terms)
-            ids = [r[0] for r in con.execute("SELECT rowid FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?", (match, limit))]
+            score = {r[0]: r[1] for r in con.execute(
+                "SELECT rowid, bm25(notes_fts, ?, 1.0) FROM notes_fts WHERE notes_fts MATCH ? ORDER BY 2 LIMIT ?",
+                (TITLE_WEIGHT, match, limit * 4 + 20))}
         else:
-            ids = [r[0] for r in con.execute("SELECT id, title, text FROM pages").fetchall()
-                   if all(t in fold((r[1] or "") + " " + (r[2] or "")) for t in terms)][:limit]
-        out = []
-        for pid in ids:
-            r = con.execute("SELECT p.id, p.title, p.text, p.updated, s.name, n.name FROM pages p LEFT JOIN sections s ON s.id=p.section_id "
-                            "LEFT JOIN notebooks n ON n.id=s.notebook_id WHERE p.id=?", (pid,)).fetchone()
-            if r:
-                out.append({"id": r[0], "title": r[1], "updated": r[3], "section": r[4], "notebook": r[5],
-                            "snippet": _snippet(r[2] or "", terms)})
-        return out
+            score = {r[0]: 0.0 for r in con.execute("SELECT id, title, text FROM pages").fetchall()
+                     if all(t in fold((r[1] or "") + " " + (r[2] or "")) for t in terms)}
+        if not score:
+            return []
+        marks = ",".join("?" * len(score))
+        rows = con.execute(f"SELECT p.id, p.title, p.text, p.updated, s.name, n.name FROM pages p "
+                           f"LEFT JOIN sections s ON s.id=p.section_id LEFT JOIN notebooks n ON n.id=s.notebook_id "
+                           f"WHERE p.id IN ({marks})", list(score)).fetchall()
+        # newest first among equally good matches, then: own notes before agent / calendar notebooks, best match first
+        # bm25 is negative (lower = better) and its scale depends on the notes, so compare to the best match:
+        # pages within 10% of each other count as equally good
+        best = min(score.values()) or -1.0
+        rows.sort(key=lambda r: r[3] or "", reverse=True)
+        rows.sort(key=lambda r: (fold(r[5] or "") in DEMOTED_NOTEBOOKS, -round(score[r[0]] / best, 1)))
+        return [{"id": r[0], "title": r[1], "updated": r[3], "section": r[4], "notebook": r[5],
+                 "snippet": _snippet(r[2] or "", terms)} for r in rows[:limit]]
 
 
 def pages_for_key(key):
@@ -558,3 +618,120 @@ def backup_daily(force=False):
         return target
     except OSError:
         return None
+
+# ---------------------------------------------------------------- meeting notes (from a calendar event)
+
+MEETINGS_NOTEBOOK = "Meetings"
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December")
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_KEY_IN_TEXT = re.compile(r"\b([A-Z][A-Z0-9_]+-\d+)\b")
+
+
+def event_key(cal_id, uid, start):
+    return f"{cal_id}|{uid}|{start}"
+
+
+def meeting_pages(keys):
+    """{event_key: page_id} for the events that already have a note page (deleted pages do not count)."""
+    keys, out = list(keys or []), {}
+    with store.connect() as con:
+        for n in range(0, len(keys), 400):
+            chunk = keys[n:n + 400]
+            marks = ",".join("?" * len(chunk))
+            for k, pid in con.execute(f"SELECT m.event_key, m.page_id FROM meeting_notes m JOIN pages p ON p.id=m.page_id "
+                                      f"WHERE m.event_key IN ({marks})", chunk):
+                out[k] = pid
+    return out
+
+
+def _local(value, all_day):
+    if all_day:
+        return datetime.strptime(str(value)[:10], "%Y-%m-%d")
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+
+
+def _meeting_section(day):
+    """The Meetings notebook (made on first use) and its section for the month of the meeting."""
+    month = f"{_MONTHS[day.month - 1]} {day.year}"
+    with store.connect() as con:
+        nb = con.execute("SELECT id FROM notebooks WHERE name=? COLLATE NOCASE ORDER BY id LIMIT 1", (MEETINGS_NOTEBOOK,)).fetchone()
+    if nb:
+        nb = nb[0]
+    else:
+        nb = create_notebook(MEETINGS_NOTEBOOK)
+        with store.connect() as con:  # the new notebook's empty "General" section becomes this month's
+            con.execute("UPDATE sections SET name=? WHERE notebook_id=?", (month, nb))
+    with store.connect() as con:
+        sec = con.execute("SELECT id FROM sections WHERE notebook_id=? AND name=? ORDER BY id LIMIT 1", (nb, month)).fetchone()
+    return sec[0] if sec else create_section(nb, month)
+
+
+def meeting_note(ev, key_prefixes=()):
+    """The note page of a calendar event (cal_events row): opened if it exists, otherwise made in Meetings ›
+    <month> with the meeting's time, organizer and the Jira keys of its description. Returns (page_id, created)."""
+    key = event_key(ev["cal_id"], ev["uid"], ev["start"])
+    found = meeting_pages([key]).get(key)
+    if found:
+        return found, False
+    start, end = _local(ev["start"], ev["all_day"]), _local(ev["end"], ev["all_day"])
+    day = f"{_WEEKDAYS[start.weekday()]} {start.day} {_MONTHS[start.month - 1]} {start.year}"
+    when = day if ev["all_day"] else f"{day} · {start:%H:%M}–{end:%H:%M}"
+    title = f"{(ev['title'] or 'Meeting').strip()[:150]} · {start:%d.%m.%Y}"
+    pre = set(key_prefixes or ())
+    keys = []
+    for k in _KEY_IN_TEXT.findall(f"{ev['title'] or ''} {ev['description'] or ''}"):
+        if (not pre or k.split("-")[0] in pre) and k not in keys:
+            keys.append(k)
+    html = f"<p><b>Date:</b> {escape(when)}"
+    if ev["organizer"]:
+        html += f" · <b>Organizer:</b> {escape(ev['organizer'])}"
+    html += "</p>"
+    if keys:
+        html += f"<p><b>Issues:</b> {escape(', '.join(keys[:30]))}</p>"
+    html += ("<h2>Notes</h2><p><br></p><h2>Decisions</h2><ul><li><br></li></ul>"
+             '<h2>Action items</h2><ul class="check"><li data-checked="0"><br></li></ul>')
+    pid = create_page(_meeting_section(start), title)
+    save_page(pid, title, html)
+    set_page_look(pid, icon="📅")
+    with store.connect() as con:
+        con.execute("INSERT OR REPLACE INTO meeting_notes (event_key, page_id, created) VALUES (?,?,?)", (key, pid, _now()))
+    return pid, True
+
+
+# ---------------------------------------------------------------- checklist lines -> Tasks
+
+def _item(text):
+    return " ".join(str(text or "").split())[:300]
+
+
+def sent_items(pid):
+    with store.connect() as con:
+        return [r[0] for r in con.execute("SELECT item FROM page_tasks WHERE page_id=? ORDER BY created, rowid", (pid,))]
+
+
+def send_to_tasks(pid, items):
+    """One task per checklist line (lines sent before are skipped). The task links back to the page; a Jira key in
+    the line links the task to that issue unless the issue already has a card. Returns the new task ids."""
+    from . import tasks
+    page = get_page(pid)
+    if not page:
+        raise ValueError("Page not found.")
+    done = set(sent_items(pid))
+    note = f'From the note page "{page["title"] or "Untitled"}".'
+    made = []
+    for raw in items or []:
+        text = _item(raw)
+        if not text or text in done:
+            continue
+        m = _KEY_IN_TEXT.search(text)
+        try:
+            tid = tasks.create_task(text, issue_key=m.group(1) if m else None, note=note)
+        except tasks.DuplicateKey:
+            tid = tasks.create_task(text, note=note)
+        tasks.update_task(tid, note_page_id=pid)
+        with store.connect() as con:
+            con.execute("INSERT OR IGNORE INTO page_tasks (page_id, item, task_id, created) VALUES (?,?,?,?)", (pid, text, tid, _now()))
+        done.add(text)
+        made.append(tid)
+    return made

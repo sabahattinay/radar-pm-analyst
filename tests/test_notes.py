@@ -52,6 +52,12 @@ class SanitizerTests(unittest.TestCase):
                                       '<div class="other">b</div>')
         self.assertEqual(html, '<div class="callout warn">dikkat</div><div class="callout info">a</div><div>b</div>')
 
+    def test_page_link_kept_with_numeric_id_only(self):
+        html, _t, _i = notes.sanitize('<a class="pl x" data-page="12" href="javascript:alert(1)" onclick="y">Plan</a>'
+                                      '<a data-page="abc" href="#">bad</a>')
+        self.assertEqual(html, '<a class="pl" data-page="12" href="#">Plan</a><a>bad</a>')
+        self.assertEqual(notes.page_refs('<a data-page="3">a</a><a data-page="3">b</a><a data-page="5">c</a>'), [3, 5])
+
     def test_keys_only_for_known_projects(self):
         self.assertEqual(notes.extract_keys("DEMO-7245, APP-152; UTF-8 ISO-8859 DEMO-7245", {"DEMO", "APP"}), ["DEMO-7245", "APP-152"])
 
@@ -96,6 +102,26 @@ class NotesApiTests(unittest.TestCase):
         # tree carries titles only
         t = self.req("get", "/api/notes/tree").get_json()["tree"]
         self.assertNotIn("html", t["pages"][0])
+        self.assertEqual(page["words"], 7)
+
+    def test_page_links_and_backlinks(self):
+        _tree, sid = self.first_section()
+        a = self.req("post", "/api/notes/pages", {"section_id": sid, "title": "Bug analizi"}).get_json()["id"]
+        b = self.req("post", "/api/notes/pages", {"section_id": sid, "title": "Toplantı"}).get_json()["id"]
+        link = f'<p>Bkz. <a class="pl" data-page="{a}" href="#">Bug analizi</a> ve kendisi <a data-page="{b}">x</a></p>'
+        self.req("put", f"/api/notes/pages/{b}", {"html": link})
+        back = self.req("get", f"/api/notes/pages/{a}").get_json()["page"]["backlinks"]
+        self.assertEqual([(x["id"], x["title"]) for x in back], [(b, "Toplantı")])
+        # a page linking to itself is not its own backlink
+        self.assertEqual(self.req("get", f"/api/notes/pages/{b}").get_json()["page"]["backlinks"], [])
+        # removing the link removes the backlink; deleting the linking page cleans up too
+        self.req("put", f"/api/notes/pages/{b}", {"html": "<p>yok</p>"})
+        self.assertEqual(self.req("get", f"/api/notes/pages/{a}").get_json()["page"]["backlinks"], [])
+        self.req("put", f"/api/notes/pages/{b}", {"html": link})
+        self.req("delete", f"/api/notes/pages/{b}")
+        self.assertEqual(self.req("get", f"/api/notes/pages/{a}").get_json()["page"]["backlinks"], [])
+        with store.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM page_refs").fetchone()[0], 0)
 
     def test_search_without_turkish_letters(self):
         _t, sid = self.first_section()
@@ -111,6 +137,34 @@ class NotesApiTests(unittest.TestCase):
         self.assertEqual(marked, ["Dış", "hat"])  # original letters are shown
         notes.save_page(pid, None, "<p>yeni metin</p>")  # index follows edits
         self.assertEqual(self.req("get", "/api/notes/search?q=domestic").get_json()["results"], [])
+
+    def test_search_ranking_and_query_rules(self):
+        _t, sid = self.first_section()
+        body = notes.create_page(sid, "Haftalık özet")
+        notes.save_page(body, None, "<p>Kargo tarafında gate change sonrası mesaj gitmiyor</p>")
+        title = notes.create_page(sid, "Kargo gate change akışı")
+        notes.save_page(title, None, "<p>ayrıntılar</p>")
+        nb = notes.create_notebook("Work log")
+        log_sec = notes.create_section(nb, "2026-12")
+        log = notes.create_page(log_sec, "Kargo gate change")
+        notes.save_page(log, None, "<p>Kargo gate change bakıldı</p>")
+        # title match first, the agent's work log after the analyst's own notes
+        self.assertEqual([r["id"] for r in notes.search("kargo gate")], [title, body, log])
+        # two letters: whole words only ("ga" does not find "gate")
+        self.assertEqual(notes.search("ga"), [])
+        # "exact phrase"
+        self.assertEqual({r["id"] for r in notes.search('"change sonrası"')}, {body})
+        self.assertEqual(notes.search('"sonrası change"'), [])
+        # Jira keys in notes are found as written
+        k = notes.create_page(sid, "Kontrol")
+        notes.save_page(k, None, "<p>DEMO-7245 develop'ta var</p>")
+        self.assertEqual([r["id"] for r in notes.search("DEMO-7245")], [k])
+        self.assertEqual(notes.search("DEMO-7246"), [])
+        # scope of Ctrl+K
+        r = self.req("get", "/api/find?q=gate&scope=notes").get_json()
+        self.assertEqual((len(r["pages"]), r["tasks"]), (3, []))
+        self.assertEqual(self.req("get", "/api/find?q=gate&scope=tasks").get_json()["pages"], [])
+        self.assertEqual(self.req("get", "/api/find?q=gate&scope=bad").get_json(), {"pages": [], "tasks": []})
 
     def test_images_upload_serve_and_cleanup(self):
         _t, sid = self.first_section()

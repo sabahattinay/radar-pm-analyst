@@ -807,7 +807,15 @@ def events(frm, to):
     marks = ",".join("?" * len(cals))
     with store.connect() as con:
         rows = con.execute(
-            f'SELECT rowid AS id, cal_id, start, "end", all_day, title, location, organizer, description, busy, '
+            f'SELECT rowid AS id, cal_id, uid, start, "end", all_day, title, location, organizer, description, busy, '
             f"join_url, recurring FROM cal_events WHERE qs < ? AND qe >= ? AND cal_id IN ({marks}) "
             f"ORDER BY qs LIMIT 5000", (b, a, *cals)).fetchall()
     return [dict(r) for r in rows]
+
+
+def event(cal_id, uid, start):
+    """One cached occurrence (for its meeting note), or None."""
+    with store.connect() as con:
+        row = con.execute('SELECT cal_id, uid, start, "end", all_day, title, organizer, description FROM cal_events '
+                          "WHERE cal_id=? AND uid=? AND start=? LIMIT 1", (cal_id, uid, start)).fetchone()
+    return dict(row) if row else None

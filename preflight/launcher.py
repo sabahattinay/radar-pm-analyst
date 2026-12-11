@@ -121,7 +121,7 @@ def main(argv=None):
         _message(f"No free port found ({DEFAULT_PORT}-{DEFAULT_PORT + 9}).")
         return 1
 
-    from .server import app, start_pomodoro_watch, state
+    from .server import app, start_pomodoro_watch, start_reminder_watch, state
     from . import tasks
     _close_pomodoro(tasks, "left open by the last run")
     server = make_server("127.0.0.1", port, app, threaded=True)
@@ -131,6 +131,7 @@ def main(argv=None):
     from . import notes
     threading.Thread(target=notes.backup_daily, daemon=True, name="backup").start()
     pomodoro_stop = start_pomodoro_watch()
+    reminder_stop = start_reminder_watch()
 
     try:
         if "--browser" in argv:
@@ -142,6 +143,7 @@ def main(argv=None):
         _run_browser(url, state)
 
     pomodoro_stop.set()
+    reminder_stop.set()
     _close_pomodoro(tasks, "app closed")  # a running counter is saved as partial with the time so far
     server.shutdown()
     return 0

@@ -22,7 +22,7 @@ from preflight import config, jira, store  # noqa: E402
 
 def reset():
     """Fresh database and config for each test."""
-    for name in ("preflight.db", "config.json", "config.json.bak"):
+    for name in ("preflight.db", "config.json", "config.json.bak", "external-changes.json"):
         path = os.path.join(_home, name)
         if os.path.exists(path):
             os.remove(path)

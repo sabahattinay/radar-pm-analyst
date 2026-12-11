@@ -5,7 +5,8 @@ A desktop workspace for business analysts and testers who live in Jira.
 Radar **reads** issues from the Jira boards and JQL queries you follow and lets you organise your own work around
 them: release packages with a checklist and a dependency report, a board of where every issue really stands, a
 "what changed since the last sync" feed, private tags, effort estimates, test cases, notes, your Outlook / Google
-calendar, a personal Kanban board with a pomodoro timer and a Todoist-style quick add.
+calendar, follow-ups and reminders, a view of where each issue is in your git branches, a personal Kanban board with
+a pomodoro timer and a Todoist-style quick add.
 
 - **Jira is read-only.** Radar only sends GET requests. Moving a card, ticking a task, tagging or hiding an issue
   or writing a note never changes anything in Jira.
@@ -33,19 +34,31 @@ calendar, a personal Kanban board with a pomodoro timer and a Todoist-style quic
   not in Jira can be added too. Printable HTML report and CSV.
 - **Hide issues** — right-click › *Hide from Radar*, or rules (status, resolution, label) that keep whole groups
   out of every sync.
+- **Code** — where each issue is in your code, read from local git clones (read-only): commits per branch, the
+  release branch / tag it first appears in, and *Compare branches* (per issue, what develop has that master or a
+  release does not, keyless commits you can link by hand). Shown in packages, the issue panel and the report.
+- **Follow-ups** — what you are waiting for from whom, linked to Jira issues, copyable as a message to the person.
+- **Reminders** — one line sets the time ("tomorrow 10:00", "every day 9:30"); Windows notification + in-app snooze.
 - **Test cases** — steps, expected result, environment, result and bug link per issue.
-- **Notes** — notebooks › sections › pages in one tree, pasted screenshots, slash menu, templates, callouts,
-  full-text search that ignores Turkish letters, issue keys become links, pages in a separate small window, daily
-  automatic backup.
+- **Notes** — notebooks › sections › pages in one tree, Markdown shortcuts while typing, `[[` page links with
+  backlinks, block handle, outline, pasted screenshots, slash menu, templates, callouts, meeting notes from the
+  calendar, full-text search that ignores Turkish letters, issue keys become links, pages in a separate small window,
+  daily automatic backup.
 - **Calendar** — your Outlook / Teams and Google calendars, read-only, through their private ICS links (stored
   encrypted). Week view, 14-day list, *Join Teams meeting* button.
 - **Tasks** — Kanban board for your own work (optionally linked to a Jira issue), projects, checklists, archive.
 - **Quick add** (Ctrl+Space) — one line that understands dates, times, `#project`, `@tag`, `!priority`, repeats
   ("every mon", "her pazartesi") and Jira keys, in English and Turkish. Inbox / Today / Upcoming views.
 - **Pomodoro and focus summary** — timer on every screen, weekly summary per project, CSV export.
-- **Ctrl+K** — search issues, note pages, tasks and screens from anywhere.
+- **Ctrl+K** — search issues, note pages, tasks and screens from anywhere (scopes with Tab); Alt+1…9 switches
+  screens, `?` lists the shortcuts.
+- **AI agent bridge (optional)** — an MCP server (`python -m preflight.mcp`) lets an agent such as Claude Code or
+  OpenCode read and write your notes, packages, tasks and follow-ups. No delete tools, no Jira requests;
+  `RADAR_MCP_READONLY=1` makes it read-only.
 - **Request counter** — every request sent to Jira is counted (Settings › Jira usage).
 - **Appearance** — light / dark / follow Windows, tones, accent colours, density, UI scale.
+
+See [CHANGELOG.md](CHANGELOG.md) for what is new.
 
 ## Requirements
 
@@ -139,7 +152,7 @@ Project layout:
 ```
 Radar.pyw          entry point (pythonw, no console window)
 preflight/         Flask backend (internal package name): read-only Jira client, sync, SQLite store, notes,
-                   tasks, calendars, reports
+                   tasks, calendars, reports, follow-ups, reminders, code check, MCP bridge (mcp.py)
 web/               framework-free UI (index.html, assets/*.js, *.css, fonts)
 tools/             install / uninstall scripts, demo server, icon generator
 tests/             unit tests with a fake Jira

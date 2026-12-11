@@ -51,6 +51,10 @@ DEFAULTS = {
         "raise_window": True,     # bring the window forward when time is up
         "daily_goal": 8,          # focus sessions per day
     },
+    # code trace (0.60.0): local git clones read with `git log` ([{"name", "path", "branches": [...]}]) and how
+    # many days of history to scan; Radar never writes to them (Fetch runs `git fetch` only when pressed)
+    "code_repos": [],
+    "code_days": 365,
     "task_goal": {
         "daily": 5,               # tasks ticked per day (0 = no goal, no streak)
         "days_off": [5, 6],       # 0 = Monday ... 6 = Sunday: these days never break the streak
@@ -65,10 +69,10 @@ POMODORO_FLAGS = ("auto_break", "auto_focus", "sound", "raise_window")
 
 APPEARANCE_CHOICES = {
     "mode": ("dark", "light", "system"),
-    "style": ("soft", "classic"),
-    "light_tone": ("sand", "clean", "paper", "mist", "contrast"),
-    "dark_tone": ("charcoal", "midnight", "graphite", "dim", "black"),
-    "accent": ("peach", "blue", "indigo", "violet", "teal", "green", "amber", "rose", "crimson"),
+    "style": ("soft", "classic", "calm"),
+    "light_tone": ("sand", "clean", "paper", "mist", "contrast", "sage", "arctic", "blush"),
+    "dark_tone": ("charcoal", "midnight", "graphite", "dim", "black", "arctic", "forest", "plum", "mocha"),
+    "accent": ("peach", "blue", "indigo", "violet", "teal", "green", "amber", "rose", "crimson", "sky", "slate"),
     "density": ("comfortable", "compact"),
     "sidebar": ("full", "mini"),
 }

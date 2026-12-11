@@ -93,6 +93,19 @@ const stageBadge = (p) => { const [, label, c] = stageInfo(p.stage); return `<sp
 const isLocal = (key) => /^LOCAL-\d+$/i.test(String(key || ""));
 const projectBadge = (p) => (p.project_name ? `<span class="badge c-${esc(p.project_color || "gray")}" title="Project">${icon("board")}${esc(p.project_name)}</span>` : "");
 const projectOptions = () => [["", "No project"], ...(S.projects || []).map((x) => [String(x.id), x.name])];
+const NEW_PROJECT = "__new";
+// the package forms can open a project on the spot (projects are shared with Tasks: CRM, DEMO, APP …)
+async function pickProjectId(v) {
+  if (v.project_id !== NEW_PROJECT) return true;
+  const n = await formModal({ title: "New project", text: "Projects are shared with Tasks. Use them to filter packages, e.g. CRM, DEMO, APP.",
+    fields: [{ name: "name", label: "Project name", placeholder: "CRM" }], ok: "Create" });
+  if (!n || !n.name.trim()) return false;
+  const r = await api("/api/projects", { method: "POST", body: { name: n.name.trim() } });
+  S.projects = r.projects;
+  if (window.Tasks) window.Tasks.invalidate();
+  v.project_id = String(r.id);
+  return true;
+}
 // release checklist of a package: automatic rows (Jira, tests, dependency report) + hand-ticked rows (security scan, own)
 const CHECK_WORD = { open: "Open", done: "Done", na: "Not needed" };
 const checkSummary = (c) => (!c ? "" : c.ready ? "Ready" : `${c.open} open`);
@@ -117,7 +130,8 @@ const jiraUrl = (key) => isLocal(key) ? "" : `${(S.cfg.jira.base_url || "").repl
 const tagById = (id) => S.tags.find((t) => t.id === id);
 const pkgById = (id) => S.packages.find((p) => p.id === id);
 const tagBadge = (t) => `<span class="badge c-${esc(t.color)}"><span class="tagdot"></span>${esc(t.name)}</span>`;
-const effortBadge = (e) => `<span class="badge ef-${esc(e.state)}">${esc(EFFORT[e.state] || e.state)}${e.days ? " · " + days(e.days) + " md" : ""}</span>`;
+const effortBadge = (e) => (e.state === "unknown" && !e.days ? `<span class="ef-none" title="Effort unknown">—</span>`
+  : `<span class="badge ef-${esc(e.state)}">${esc(EFFORT[e.state] || e.state)}${e.days ? " · " + days(e.days) + " md" : ""}</span>`);
 
 function testMini(t) {
   const parts = ["pass", "fail", "blocked", "todo"].filter((r) => t[r]).map((r) => `<span class="badge rs-${r}" title="${RESULT[r]}">${t[r]}</span>`);
@@ -137,6 +151,7 @@ const S = {
   view: store.get("view", "issues"), sel: new Set(), openKey: null, openTask: null, pkgId: null, limit: 300, tasksOpen: 0,
   f: loadFilters(),
   sort: store.get("sort", { col: "updated", dir: -1 }),
+  listSort: store.get("listSort", { col: "added", dir: -1 }),  // tracking lists: latest added first
   pkgFilter: "all", pkgProject: store.get("pkgProject", ""),
 };
 
@@ -146,6 +161,8 @@ async function loadState() {
   S.colors = d.colors; S.envs = d.envs; S.localOpts = d.local || {}; S.projects = d.projects || [];
   if (typeof d.changes_new === "number") S.changesNew = d.changes_new;
   if (typeof d.tasks_open === "number") S.tasksOpen = d.tasks_open;
+  if (d.followups) S.followups = d.followups;
+  if (d.reminders && window.Rem) window.Rem.setCounts(d.reminders);
   $("#appVersion").textContent = "v" + d.version;
   applyLook(lookCfg());
 }
@@ -186,16 +203,34 @@ const NAV = [
   { id: "issues", title: "Issues", icon: "list", group: "Track", count: () => visibleIssues().length },
   { id: "board", title: "Board", icon: "chart", group: "Track" },
   { id: "tasks", title: "Tasks", icon: "board", group: "Track", count: () => S.tasksOpen },
+  { id: "followups", title: "Follow-ups", icon: "flag", group: "Track", count: () => (S.followups && S.followups.active) || "" },
   { id: "changes", title: "Changes", icon: "clock", group: "Track", count: () => S.changesNew || "" },
-  { id: "packages", title: "Packages", icon: "package", group: "Plan", count: () => S.packages.filter((p) => p.status === "open").length },
+  { id: "packages", title: "Packages", icon: "package", group: "Plan", count: () => S.packages.filter((p) => p.status === "open" && p.kind !== "list").length },
+  { id: "code", title: "Code", icon: "file", group: "Plan" },
   { id: "calendar", title: "Calendar", icon: "calendar", group: "Personal" },
   { id: "notes", title: "Notes", icon: "note", group: "Personal" },
   { id: "settings", title: "Settings", icon: "settings", group: "" },
 ];
 
+// Track / Plan / Personal fold away with a click on their title (remembered); a folded group still shows the open
+// screen. Alt+1…9 opens the n-th screen (see bindKeys), the tooltip says which.
 function renderNav() {
-  $("#nav").innerHTML = NAV.map((n, k) => (k === 0 || NAV[k - 1].group !== n.group ? `<div class="nav-g ${n.group ? "" : "sep"}">${esc(n.group)}</div>` : "") + `<button data-v="${n.id}" class="${S.view === n.id ? "active" : ""}" title="${n.title}">${icon(n.icon)}<span>${n.title}</span>${n.count && n.count() !== "" ? `<span class="count">${n.count()}</span>` : ""}</button>`).join("");
+  const folded = store.get("navFolded", []);
+  $("#nav").innerHTML = NAV.map((n, k) => {
+    const c = n.count ? n.count() : "";
+    const fold = !!n.group && folded.includes(n.group);
+    const head = k === 0 || NAV[k - 1].group !== n.group
+      ? (n.group ? `<div class="nav-g ${fold ? "folded" : ""}" data-g="${esc(n.group)}" role="button" title="${fold ? "Show" : "Hide"} the ${esc(n.group)} screens">${icon("chev-down")}<span>${esc(n.group)}</span></div>` : `<div class="nav-g sep"></div>`)
+      : "";
+    const cls = (S.view === n.id ? "active" : "") + (fold && S.view !== n.id ? " nav-folded" : "");
+    return head + `<button data-v="${n.id}" class="${cls}" title="${n.title}${k < 9 ? ` (Alt+${k + 1})` : ""}">${icon(n.icon)}<span>${n.title}</span>${c !== "" ? `<span class="count">${c}</span>` : ""}</button>`;
+  }).join("");
   $$("#nav button").forEach((b) => b.onclick = () => go(b.dataset.v));
+  $$("#nav .nav-g[data-g]").forEach((h) => h.onclick = () => {
+    const g = h.dataset.g, f = store.get("navFolded", []);
+    store.set("navFolded", f.includes(g) ? f.filter((x) => x !== g) : f.concat(g));
+    renderNav();
+  });
 }
 
 function go(view) {
@@ -234,6 +269,14 @@ function render() {
       $("#tNewTask").onclick = () => T.newTask();
       T.show();
     }).catch(fail);
+  } else if (S.view === "followups") {
+    $("#viewTitle").textContent = "Follow-ups";
+    $("#viewSub").textContent = "What you are waiting on from others, linked to Jira issues. Nothing is sent to Jira.";
+    top.innerHTML = `<button class="btn" id="tFuCopy" title="Copy the open items as a message (Teams / mail)">${icon("file")}Copy as message</button>`;
+    loadFollowups().then((F) => {
+      $("#tFuCopy").onclick = () => F.copy();
+      F.show();
+    }).catch(fail);
   } else if (S.view === "board") {
     $("#viewTitle").textContent = "Board";
     $("#viewSub").textContent = "";
@@ -256,6 +299,14 @@ function render() {
     top.innerHTML = `<button class="btn" id="tChgSync" title="Sync from Jira now; new changes show up here">${icon("refresh")}Sync now</button>`;
     $("#tChgSync").onclick = () => startSync(false);
     loadChanges().then((X) => X.show()).catch(fail);
+  } else if (S.view === "code") {
+    $("#viewTitle").textContent = "Code";
+    $("#viewSub").textContent = "Compare branches per Jira issue: what develop holds that master or a release does not, commits without a key, one-line summaries. Reads your local git clones; writes nothing.";
+    top.innerHTML = `<button class="btn" id="tCodeSet" title="Repositories and branches">${icon("settings")}Repositories</button>`;
+    $("#tCodeSet").onclick = () => { go("settings"); setTimeout(() => { const el = $("#sCodePanel"); if (el) el.scrollIntoView({ block: "start" }); }, 50); };
+    // code.js comes after app.js: when Radar opens on this screen, wait for it
+    if (window.Code) window.Code.screen($("#view-code"));
+    else window.addEventListener("load", () => { if (S.view === "code") window.Code.screen($("#view-code")); }, { once: true });
   } else if (S.view === "calendar") {
     $("#viewTitle").textContent = "Calendar";
     $("#viewSub").textContent = "Read-only calendars";
@@ -297,6 +348,7 @@ const loadTasks = () => loadScreen("tasks", "Tasks", "Tasks");
 const loadCalendar = () => loadScreen("calendar", "Cal", "Calendar");
 const loadChanges = () => loadScreen("changes", "Changes", "Changes");
 const loadBoard = () => loadScreen("board", "Board", "Board");
+const loadFollowups = () => loadScreen("followups", "Followups", "Follow-ups");
 const loadQuickAdd = () => loadScreen("quickadd", "QuickAdd", "Quick add");
 // Quick add (Ctrl+Space from any screen): on the Issues screen it starts with the open / selected issue's key
 function quickAdd() {
@@ -432,12 +484,14 @@ function _effStatus(i) {
   // the item itself is not finished in Jira, so it never counts as "Done" here
   return ah ? { status: ah.child.status, cat: "indeterminate", ahead: ah } : { status: i.status, cat: i.status_cat, ahead: null };
 }
+// in-progress statuses: test / UAT steps and review / deploy steps get their own colour (everything else stays blue)
+const stageCls = (status, cat) => (cat === "done" || cat === "new" ? "" : /test|uat/i.test(status || "") ? " st-test" : /review|deploy/i.test(status || "") ? " st-review" : "");
 function statusCell(i) {
   const e = effStatus(i);
   if (!e.status) return "";
-  if (!e.ahead) return `<span class="badge st-${esc(e.cat)}">${esc(e.status)}</span>`;
+  if (!e.ahead) return `<span class="badge st-${esc(e.cat)}${stageCls(e.status, e.cat)}" title="${esc(e.status)}">${esc(e.status)}</span>`;
   const why = `Real status via ${e.ahead.child.key} (${e.ahead.child.type}): ${e.status}. The issue's Jira status: ${i.status}`;
-  return `<span class="badge st-${esc(e.ahead.child.status_cat === "done" ? "done" : "indeterminate")}" title="${esc(why)}">${esc(subAbbr(e.ahead.child.type))}: ${esc(e.status)}</span><div class="jira-was" title="${esc(why)}">Jira: ${esc(i.status)}</div>`;
+  return `<span class="badge st-${esc(e.ahead.child.status_cat === "done" ? "done" : "indeterminate")}${stageCls(e.status, e.ahead.child.status_cat === "done" ? "done" : "indeterminate")}" title="${esc(why)}">${esc(subAbbr(e.ahead.child.type))}: ${esc(e.status)}</span><div class="jira-was" title="${esc(why)}">Jira: ${esc(i.status)}</div>`;
 }
 
 const _ahead = new WeakMap();
@@ -484,9 +538,13 @@ function ruleHit(i, rules) {
     return false;
   });
 }
+let _vis = null, _visI = null, _visC = null;
 const visibleIssues = () => {
+  if (_vis && _visI === S.issues && _visC === S.cfg) return _vis;
   const h = hiddenTypes(), hk = hiddenKeys(), rules = S.cfg.hide_rules || [];
-  return S.issues.filter((i) => !h.has(i.type) && !hk.has(i.key) && !(rules.length && ruleHit(i, rules)));
+  _visI = S.issues; _visC = S.cfg;
+  _vis = S.issues.filter((i) => !h.has(i.type) && !hk.has(i.key) && !(rules.length && ruleHit(i, rules)));
+  return _vis;
 };
 
 // description search runs on the server (descriptions are not sent with the list)
@@ -539,6 +597,7 @@ function filtered(skip) {
   const q = f.q.trim().toLocaleLowerCase("tr");
   const active = activeSprintNames();
   const descHits = S.descHits || new Set();
+  const words = q ? q.split(/\s+/) : [];
   return visibleIssues().filter((i) => {
     if (f.board === "__off") { if (onBoard(i)) return false; }
     else if (f.board !== "all" && String(i.board_id) !== f.board) return false;
@@ -548,27 +607,38 @@ function filtered(skip) {
       if (d.id !== skip && !matchDim(i, d, f.m[d.id], active)) return false;
     }
     if (q) {
-      const hay = `${i.key} ${i.summary || ""} ${i.assignee || ""} ${i.status || ""}`.toLocaleLowerCase("tr");
-      if (!q.split(/\s+/).every((w) => hay.includes(w)) && !descHits.has(i.key)) return false;
+      const hay = searchText(i);
+      if (!words.every((w) => hay.includes(w)) && !descHits.has(i.key)) return false;
     }
     return true;
   });
 }
+const _hay = new WeakMap();
+function searchText(i) {
+  let h = _hay.get(i);
+  if (h === undefined) { h = `${i.key} ${i.summary || ""} ${i.assignee || ""} ${i.status || ""}`.toLocaleLowerCase("tr"); _hay.set(i, h); }
+  return h;
+}
 
 function keyNum(k) { const m = /^(.*)-(\d+)$/.exec(k || ""); return m ? [m[1], +m[2]] : [k, 0]; }
-function sortIssues(list) {
-  const { col, dir } = S.sort;
+function sortIssues(list, sort = S.sort, added = null) {
+  const { col, dir } = sort;
   const val = (i) => {
+    if (col === "added") return (added && added[i.key]) || "";  // tracking lists: the day the issue was added
     if (col === "key") return keyNum(i.key);
     if (col === "effort") return i.effort.state;
     if (col === "status") { const e = effStatus(i); return [statusRank(e.status, e.cat), (e.status || "").toLocaleLowerCase("tr")]; }
+    if (col === "updated" || col === "created") return i[col] || "";  // ISO dates: no lowercasing needed
     return (i[col] || "").toString().toLocaleLowerCase("tr");
   };
-  return list.slice().sort((a, b) => {
-    const x = val(a), y = val(b);
+  // each issue's sort key is worked out once, not twice per comparison (perf review 0.45: 11 ms -> 1.6 ms)
+  const dec = list.map((i) => [val(i), i]);
+  dec.sort((A, B) => {
+    const x = A[0], y = B[0];
     if (Array.isArray(x)) return (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) * dir;
     return (x < y ? -1 : x > y ? 1 : 0) * dir;
   });
+  return dec.map((d) => d[1]);
 }
 
 function saveFilters() { store.set("filters2", S.f); }
@@ -644,7 +714,8 @@ function paintPop(focus) {
   if (!d) return;
   const sel = new Set(S.f.m[d.id] || []);
   const counts = new Map();
-  for (const i of filtered(d.id)) for (const v of new Set(d.values(i))) counts.set(v, (counts.get(v) || 0) + 1);
+  const base = filtered(d.id);
+  for (const i of base) for (const v of new Set(d.values(i))) counts.set(v, (counts.get(v) || 0) + 1);
   // values that exist anywhere stay listed (with 0) so a selection can always be undone
   for (const i of visibleIssues()) for (const v of d.values(i)) if (!counts.has(v)) counts.set(v, 0);
   sel.forEach((v) => { if (!counts.has(v)) counts.set(v, 0); });
@@ -671,7 +742,8 @@ function paintPop(focus) {
   values.sort((a, b) => (rank.has(a) ? rank.get(a) : 1e6) - (rank.has(b) ? rank.get(b) : 1e6));
   const q = (pop.dataset.q || "").toLocaleLowerCase("tr");
   const shown = values.filter((v) => !q || valueName(d, v).toLocaleLowerCase("tr").includes(q));
-  const activeN = filtered(d.id).filter((i) => (i.sprints || []).some((n) => activeSprintNames().has(n))).length;
+  const act = d.id === "sprint" ? activeSprintNames() : null;
+  const activeN = act ? base.filter((i) => (i.sprints || []).some((n) => act.has(n))).length : 0;
   pop.innerHTML = `<div class="fpop-h"><div class="input-icon grow">${icon("search")}<input id="fpopQ" placeholder="Search ${esc(d.label)}…" value="${esc(pop.dataset.q || "")}" autocomplete="off"></div></div>
     <div class="fpop-list">${shown.slice(0, 400).map((v) => `<label class="fpop-row ${v === "__active" ? "special" : ""}"><input type="checkbox" data-v="${esc(v)}" ${sel.has(v) ? "checked" : ""}>
       <span class="grow">${esc(valueName(d, v))}</span><span class="muted small">${v === "__active" ? activeN : counts.get(v)}</span></label>`).join("") || `<div class="muted small" style="padding:8px">No matching value.</div>`}</div>
@@ -760,7 +832,7 @@ const COLS = [
 
 function issueRow(i, opts = {}) {
   const tags = i.tags.map(tagById).filter(Boolean).map(tagBadge).join("");
-  const pk = opts.hidePackages ? "" : i.packages.map(pkgById).filter(Boolean).map((p) => `<span class="badge c-gray">${icon("package")}${esc(p.name)}</span>`).join("");
+  const pk = opts.hidePackages ? "" : i.packages.map(pkgById).filter(Boolean).map((p) => `<span class="badge c-gray">${icon(p.kind === "list" ? "list" : "package")}${esc(p.name)}</span>`).join("");
   const tk = i.task && i.task.state !== "archived" ? taskMark(i.task) : "";
   // sub-tasks are not listed in the row (the user wanted a clean list); they are in the detail panel
   const own = isLocal(i.key) ? `<span class="badge c-gray" title="Your own item; it is not in Jira">Not in Jira</span>` : "";
@@ -778,6 +850,7 @@ function issueRow(i, opts = {}) {
     <td class="nowrap">${testMini(i.tests)} ${notes}</td>
     <td class="nowrap small muted">${fmtDate(i.created)}</td>
     <td class="nowrap small muted">${fmtDate(i.updated)}</td>
+    ${opts.added ? `<td class="nowrap small">${addedCell(opts.added[i.key])}</td>` : ""}
     ${opts.remove ? `<td><button class="icon-btn rm" title="Remove from package">${icon("x")}</button></td>` : ""}
   </tr>`;
 }
@@ -788,17 +861,34 @@ function taskMark(t) {
 }
 
 function tableHead(opts = {}) {
-  const arrow = (c) => (S.sort.col === c ? (S.sort.dir > 0 ? " ▲" : " ▼") : "");
+  const sort = opts.sort || S.sort;
+  const arrow = (c) => (sort.col === c ? (sort.dir > 0 ? " ▲" : " ▼") : "");
+  const cols = opts.added ? [...COLS, { id: "added", label: "Added" }] : COLS;
   return `<thead><tr>${opts.noSelect ? "" : `<th class="cb"><input type="checkbox" id="selAll"></th>`}` +
-    COLS.map((c) => `<th class="${c.id ? "sortable" : ""}" data-c="${c.id || ""}">${c.label}${c.id ? arrow(c.id) : ""}</th>`).join("") +
+    cols.map((c) => `<th class="${c.id ? "sortable" : ""}" data-c="${c.id || ""}">${c.label}${c.id ? arrow(c.id) : ""}</th>`).join("") +
     (opts.remove ? "<th></th>" : "") + "</tr></thead>";
+}
+
+// "Added" column of a tracking list: today / yesterday / n days ago, the date in the tooltip
+function addedCell(stamp) {
+  if (!stamp) return "";
+  const n = daysSince(stamp);
+  const word = n <= 0 ? "Today" : n === 1 ? "Yesterday" : n < 7 ? `${n} days ago` : fmtDate(stamp);
+  return `<span class="${n < 7 ? "added-new" : "muted"}" title="Added on ${esc(fmtDateTime(stamp))}">${esc(word)}</span>`;
+}
+function daysSince(stamp) {
+  const d = new Date(String(stamp).slice(0, 10) + "T00:00:00");
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  return Math.round((t - d) / 86400000);
 }
 
 function bindTable(table, list, opts = {}) {
   $$("th.sortable", table).forEach((th) => th.onclick = () => {
     const c = th.dataset.c;
-    S.sort = { col: c, dir: S.sort.col === c ? -S.sort.dir : (c === "updated" || c === "created" ? -1 : 1) };
-    store.set("sort", S.sort);
+    const cur = opts.sort || S.sort;
+    const next = { col: c, dir: cur.col === c ? -cur.dir : (c === "updated" || c === "created" || c === "added" ? -1 : 1) };
+    if (opts.onSort) opts.onSort(next);  // a table with its own sort (tracking lists)
+    else { S.sort = next; store.set("sort", S.sort); }
     opts.rerender();
   });
   $$("tbody tr[data-k]", table).forEach((tr) => {
@@ -915,6 +1005,7 @@ function rowMenu(ev, key, opts) {
       "sep",
       { label: "Add note…", icon: "note", onClick: () => quickNote(key) },
       { label: "Add test case…", icon: "flask", onClick: () => quickTest(key) },
+      { label: "Remind me…", icon: "bell", onClick: () => window.Rem.forIssue(key, issue.summary) },
     ]),
     "sep",
     { label: many ? "Copy keys" : "Copy key", icon: "file", onClick: () => copyText(keys.join(", "), many ? "Keys" : "Key") },
@@ -992,13 +1083,53 @@ async function unhideIssues(keys) {
   } catch (e) { fail(e); }
 }
 
+// ------------------------------------------------------------------ meeting notes
+// A calendar meeting -> its page in Notes › Meetings (made the first time; afterwards the same page opens).
+async function openMeetingNote(e) {
+  try {
+    const r = await api("/api/meetings/note", { method: "POST", body: { cal_id: e.cal_id, uid: e.uid, start: e.start } });
+    e.note_page = r.page_id;
+    go("notes");
+    const N = await loadNotes();
+    await N.openPage(r.page_id);
+    if (r.created) toast("Meeting note started in Notes › Meetings. Its action items go to Tasks with the Tasks button above the page.");
+  } catch (err) { fail(err); }
+}
+// After a meeting ends, offer once to write its notes. Reads only the calendar data already on this computer
+// (cached=1): the feeds themselves are fetched only when the Calendar screen asks.
+const mtgAsked = new Set(store.get("mtgAsked", []));
+async function meetingEndedCheck() {
+  if (document.documentElement.dataset.popout || !(S.cfg.calendars || []).length) return;  // main window only
+  const now = new Date();
+  const from = new Date(now.getTime() - 3 * 3600000), to = new Date(now.getTime() + 60000);
+  try {
+    const r = await api(`/api/calendar/events?cached=1&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`);
+    for (const e of r.events) {
+      if (e.all_day || e.note_page || e.busy === "free") continue;
+      const end = new Date(e.end).getTime(), id = `${e.cal_id}|${e.uid}|${e.start}`;
+      if (end > now.getTime() || now.getTime() - end > 20 * 60000 || mtgAsked.has(id)) continue;
+      mtgAsked.add(id);
+      store.set("mtgAsked", [...mtgAsked].slice(-200));
+      toastAction(`"${e.title}" has ended. Write down what was discussed?`, "Meeting note", () => openMeetingNote(e), 60000);
+      break;
+    }
+  } catch (err) { /* the reminder is a nicety: stay quiet */ }
+}
+setInterval(meetingEndedCheck, 5 * 60000);
+setTimeout(meetingEndedCheck, 20000);
+
 function packageMenu(anchor, keys, after) {
-  const open = S.packages.filter((p) => p.status === "open");
+  const open = S.packages.filter((p) => p.status === "open" && p.kind !== "list");
+  const lists = S.packages.filter((p) => p.status === "open" && p.kind === "list");
   showMenu(anchor, [
+    ...(lists.length ? [{ hint: "Add to tracking list" }] : []),
+    ...lists.map((p) => ({ label: p.name, icon: "list", onClick: () => addToPackage(p.id, keys, after) })),
+    ...(lists.length ? ["sep"] : []),
     ...(open.length ? [{ hint: "Add to package" }] : []),
     ...open.map((p) => ({ label: p.name, icon: "package", onClick: () => addToPackage(p.id, keys, after) })),
     ...(open.length ? ["sep"] : []),
     { label: "Create new package…", icon: "plus", onClick: () => newPackage(keys, after) },
+    { label: "Create new tracking list…", icon: "plus", onClick: () => newPackage(keys, after, "list") },
   ]);
 }
 
@@ -1368,6 +1499,9 @@ function renderDrawer(i, keepScroll) {
       <div class="row-gap">${pk.length ? pk.map((p) => `<span class="pill-x" data-p="${p.id}">${esc(p.name)}<button title="Remove from package">${icon("x")}</button></span>`).join("") : `<span class="muted small">In no package.</span>`}</div>
     </div>
 
+    ${i.missing ? "" : fuSection(i.followups, i.key)}
+    ${i.missing ? "" : `<div id="dCode"></div>`}
+
     <div class="sec">
       <div class="sec-h"><h4>${icon("tag")}Tags</h4><div class="right"><button class="btn small-btn ghost" id="dNewTag">${icon("plus")}New tag</button></div></div>
       <div class="row-gap">${S.tags.length ? S.tags.map((t) => {
@@ -1417,6 +1551,80 @@ function renderDrawer(i, keepScroll) {
   box.scrollTop = scroll;
   bindJira($("#jiraBox"));
   bindDrawer(i);
+  bindFuSection(box, i.key, refreshDrawer);
+}
+
+// ---- follow-ups of one issue (issue panel, task card panel): tick off, open on the Follow-ups screen, add one
+const fuIds = (key) => ((S.followups && S.followups.by_key) || {})[key] || [];  // ids of an issue's open follow-ups
+const fuOpen = (key) => fuIds(key).length;
+const fuDistinct = (issues) => new Set(issues.flatMap((i) => fuIds(i.key))).size;  // one follow-up on two issues counts once
+function fuAge(f) {
+  const t = f.status === "waiting" ? (f.nudged_at || f.sent_at) : null;
+  if (!t) return f.status === "open" ? "Not asked yet" : "";
+  const d = Math.floor((Date.now() - new Date(String(t).replace(" ", "T")).getTime()) / 86400000);
+  return (f.nudged_at ? "Asked again " : "Asked ") + (d <= 0 ? "today" : d === 1 ? "yesterday" : d + " days ago");
+}
+function fuSection(list, key) {
+  list = list || [];
+  return `<div class="sec fu-mini">
+      <div class="sec-h"><h4>${icon("flag")}Follow-ups${list.length ? ` <span class="muted">${list.length}</span>` : ""}</h4>
+        <div class="right"><button class="btn small-btn ghost" data-fu-all title="Open the Follow-ups screen">All follow-ups</button></div></div>
+      <div>${list.map((f) => `<div class="fu-mrow ${esc(f.status)}" data-fu="${f.id}">
+        <button class="fu-mcheck" title="Done">${icon("check")}</button>
+        <a href="#" class="grow fu-mtitle" title="${esc(f.detail ? f.detail.slice(0, 400) : f.title)}">${esc(f.title)}</a>
+        ${f.person ? `<span class="fu-mperson">${esc(f.person)}</span>` : ""}
+        <span class="muted small">${esc(fuAge(f))}</span></div>`).join("")}</div>
+      <input class="fu-mnew" placeholder="Waiting on someone? Type it, @person, Enter" autocomplete="off">
+    </div>`;
+}
+function bindFuSection(box, key, refresh) {
+  const sec = box && $(".fu-mini", box);
+  if (!sec) return;
+  $("[data-fu-all]", sec).onclick = () => { closeDrawer(); go("followups"); };
+  $$(".fu-mrow", sec).forEach((row) => {
+    const id = +row.dataset.fu;
+    $(".fu-mtitle", row).onclick = (ev) => { ev.preventDefault(); closeDrawer(); go("followups"); loadFollowups().then((F) => F.open(id)).catch(fail); };
+    $(".fu-mcheck", row).onclick = async () => {
+      try {
+        const r = await api(`/api/followups/${id}/done`, { method: "POST" });
+        S.followups = r.counts; renderNav();
+        toastAction("Follow-up done", "Undo", async () => {
+          const u = await api(`/api/followups/${id}/reopen`, { method: "POST" });
+          S.followups = u.counts; renderNav(); refresh();
+        });
+        refresh();
+      } catch (e) { fail(e); }
+    };
+  });
+  $(".fu-mnew", sec).onkeydown = async (ev) => {
+    const raw = ev.target.value.trim();
+    if (ev.key !== "Enter" || !raw) return;
+    ev.preventDefault();
+    const p = fuParse(raw);
+    if (!p.title) return;
+    ev.target.disabled = true;
+    try {
+      const r = await api("/api/followups", { method: "POST", body: { ...p, keys: [key, ...p.keys.filter((k) => k !== key)] } });
+      S.followups = r.counts; renderNav();
+      await refresh();
+      const n = $(".fu-mini .fu-mnew", box); if (n) n.focus();
+    } catch (e) { fail(e); ev.target.disabled = false; }
+  };
+}
+// "Excel export missing @Alex ABC-123 #bug" -> title, person, keys, kind
+function fuParse(raw) {
+  let text = " " + raw + " ", person = "", kind = "";
+  text = text.replace(/\s@"([^"]+)"|\s@(\S+)/, (m, a, b) => { person = (a || b).replace(/[.,;:]+$/, ""); return " "; });
+  text = text.replace(/\s#(bug|question|decision|feedback)\b/i, (m, k) => { kind = k.toLowerCase(); return " "; });
+  const keys = [];
+  text.replace(/\b([A-Za-z][A-Za-z0-9_]+-\d+)\b/g, (m, k) => { if (!keys.includes(k.toUpperCase())) keys.push(k.toUpperCase()); return m; });
+  // keys written at the end are only links; keys inside the sentence stay in the title
+  const title = text.replace(/\s+/g, " ").trim().replace(/(\s*[,;]?\s*\b[A-Za-z][A-Za-z0-9_]+-\d+\b)+$/, "").trim() || text.trim();
+  const out = { title, keys };
+  if (person) out.person = person;
+  if (kind) out.kind = kind;
+  else if (/\?$/.test(title)) out.kind = "question";
+  return out;
 }
 
 function depTabMark(s) {
@@ -1522,6 +1730,7 @@ function bindDrawer(i) {
 
   // packages
   $("#dAddPkg").onclick = (ev) => packageMenu(ev.currentTarget, [key], () => setTimeout(refreshDrawer, 400));
+  if (window.Code && $("#dCode")) window.Code.issueSection(key, $("#dCode"));
   $$(".pill-x", box).forEach((p) => $("button", p).onclick = async () => {
     try { await api(`/api/packages/${p.dataset.p}/items/remove`, { method: "POST", body: { keys: [key] } }); softReload([key]); refreshDrawer(); } catch (e) { fail(e); }
   });
@@ -1664,6 +1873,7 @@ function stageMenu(anchor, p) {
 
 // ------------------------------------------------------------------ package actions
 // Shared by the package screen's header and the right-click menu on a package card (Packages list).
+const PKG_KIND_OPTS = [["release", "Release package (stage, checklist, dependency report)"], ["list", "Tracking list (shows when each issue was added)"]];
 const STAGE_FLOW = ["planning", "test", "preprod", "deploying", "live"];  // the usual way forward ("Rolled back" is apart)
 function nextStage(p) {
   if (p.stage === "live") return null;
@@ -1681,22 +1891,35 @@ async function setStage(p, k) {
 }
 async function editPackage(p) {
   const v = await formModal({
-    title: "Edit package",
+    title: p.kind === "list" ? "Edit tracking list" : "Edit package",
     fields: [
-      { name: "name", label: "Package name", value: p.name },
+      { name: "name", label: "Name", value: p.name },
+      { name: "kind", label: "Kind", type: "select", options: PKG_KIND_OPTS, value: p.kind || "release" },
       { name: "project_id", label: "Project", type: "select", value: p.project_id ? String(p.project_id) : "",
-        options: [...projectOptions(), ...(p.project_id && !(S.projects || []).some((x) => x.id === p.project_id) && p.project_name ? [[String(p.project_id), p.project_name + " (archived)"]] : [])] },
+        options: [...projectOptions(), ...(p.project_id && !(S.projects || []).some((x) => x.id === p.project_id) && p.project_name ? [[String(p.project_id), p.project_name + " (archived)"]] : []), [NEW_PROJECT, "+ New project…"]] },
       { name: "target_date", label: "Target date", type: "date", value: p.target_date },
       { name: "description", label: "Description", type: "textarea", value: p.description },
     ], ok: "Save",
   });
   if (!v) return;
-  try { await api(`/api/packages/${p.id}`, { method: "PATCH", body: v }); await refreshState(); } catch (e) { fail(e); }
+  try {
+    if (!(await pickProjectId(v))) return;
+    await api(`/api/packages/${p.id}`, { method: "PATCH", body: v });
+    await refreshState();
+  } catch (e) { fail(e); }
+}
+async function setPackageProject(p, id) {
+  try {
+    await api(`/api/packages/${p.id}`, { method: "PATCH", body: { project_id: id } });
+    const name = id ? ((S.projects || []).find((x) => String(x.id) === String(id)) || {}).name : "";
+    toast(name ? `"${p.name}" is now in project ${name}` : `"${p.name}" has no project now`);
+    await refreshState();
+  } catch (e) { fail(e); }
 }
 async function togglePackage(p) {
   try {
     await api(`/api/packages/${p.id}`, { method: "PATCH", body: { status: p.status === "open" ? "closed" : "open" } });
-    toast(p.status === "open" ? `"${p.name}" closed` : `"${p.name}" reopened`);
+    toast(p.status === "open" ? `"${p.name}" moved to history` : `"${p.name}" is active again`);
     await refreshState();
   } catch (e) { fail(e); }
 }
@@ -1764,24 +1987,39 @@ function packageCardMenu(ev, p) {
   const openChecks = (p.checklist ? p.checklist.items : []).filter((x) => x.kind !== "auto" && x.state === "open");
   const open = (tab) => { S.pkgId = p.id; S.pkgFilter = "all"; S.pkgTab = tab; renderPackages(); };
   const report = (q) => openExternal(withKey(`/report/package/${p.id}${q || ""}`));
+  const isList = p.kind === "list";
   showMenu(at, [
-    { hint: `${p.name} · ${stageInfo(p.stage)[1]}` },
-    { label: "Open package", icon: "package", onClick: () => open("items") },
+    { hint: isList ? `${p.name} · tracking list` : `${p.name} · ${stageInfo(p.stage)[1]}` },
+    { label: isList ? "Open list" : "Open package", icon: isList ? "list" : "package", onClick: () => open("items") },
     "sep",
-    ...(nx ? [{ label: `Move forward: ${stageInfo(nx)[1]}`, icon: nx === "live" ? "check" : "chev-right", onClick: () => setStage(p, nx) }] : []),
-    { label: "Set stage", icon: "package", right: "›", onClick: () => stageMenu(at, p) },
-    "sep",
-    { label: "Configuration…", icon: "settings", right: mark("conf"), onClick: () => editDeps(p, "conf") },
-    { label: "DB script and rollback…", icon: "file", right: mark("db"), onClick: () => editDeps(p, "db") },
-    { label: "Impact analysis…", icon: "alert", right: mark("impact"), onClick: () => editDeps(p, "impact") },
-    "sep",
-    { label: "Checklist", icon: "check", right: p.checklist ? (p.checklist.ready ? "ready ›" : `${p.checklist.open} open ›`) : "›", onClick: () => showMenu(at, [
-      { hint: openChecks.length ? "Tick an item as done" : "No open item you tick yourself" },
-      ...openChecks.map((x) => ({ label: x.title, icon: "check", onClick: () => setCheck(p, x, "done") })),
-      ...(openChecks.length ? ["sep"] : []),
-      { label: "Add checklist item…", icon: "plus", onClick: () => addCheckItem(p) },
-      { label: "Open the checklist", icon: "list", onClick: () => open("checks") },
+    ...(isList ? [] : [
+      ...(nx ? [{ label: `Move forward: ${stageInfo(nx)[1]}`, icon: nx === "live" ? "check" : "chev-right", onClick: () => setStage(p, nx) }] : []),
+      { label: "Set stage", icon: "package", right: "›", onClick: () => stageMenu(at, p) },
+    ]),
+    { label: "Project", icon: "board", right: `${p.project_name || "none"} ›`, onClick: () => showMenu(at, [
+      { hint: "Package project" },
+      { label: "No project" + (!p.project_id ? "  ✓" : ""), icon: "none", onClick: () => setPackageProject(p, "") },
+      ...(S.projects || []).filter((x) => !x.archived).map((x) => ({ label: x.name + (p.project_id === x.id ? "  ✓" : ""), icon: "board", onClick: () => setPackageProject(p, String(x.id)) })),
+      "sep",
+      { label: "New project…", icon: "plus", onClick: async () => {
+        const v = { project_id: NEW_PROJECT };
+        try { if (await pickProjectId(v)) setPackageProject(p, v.project_id); } catch (e) { fail(e); }
+      } },
     ]) },
+    "sep",
+    ...(isList ? [] : [
+      { label: "Configuration…", icon: "settings", right: mark("conf"), onClick: () => editDeps(p, "conf") },
+      { label: "DB script and rollback…", icon: "file", right: mark("db"), onClick: () => editDeps(p, "db") },
+      { label: "Impact analysis…", icon: "alert", right: mark("impact"), onClick: () => editDeps(p, "impact") },
+      "sep",
+      { label: "Checklist", icon: "check", right: p.checklist ? (p.checklist.ready ? "ready ›" : `${p.checklist.open} open ›`) : "›", onClick: () => showMenu(at, [
+        { hint: openChecks.length ? "Tick an item as done" : "No open item you tick yourself" },
+        ...openChecks.map((x) => ({ label: x.title, icon: "check", onClick: () => setCheck(p, x, "done") })),
+        ...(openChecks.length ? ["sep"] : []),
+        { label: "Add checklist item…", icon: "plus", onClick: () => addCheckItem(p) },
+        { label: "Open the checklist", icon: "list", onClick: () => open("checks") },
+      ]) },
+    ]),
     { label: "Add issues by key…", icon: "plus", onClick: async () => {
       const v = await formModal({ title: `Add issues to "${p.name}"`, fields: [{ name: "keys", label: "Jira keys", placeholder: "DEMO-7160, APP-245" }], ok: "Add" });
       if (v) addKeysToPackage(p, v.keys);
@@ -1789,11 +2027,13 @@ function packageCardMenu(ev, p) {
     "sep",
     { label: "Report", icon: "file", onClick: () => report() },
     { label: "Report with notes", icon: "note", onClick: () => report("?notes=1") },
+    { label: "PDF", icon: "download", onClick: () => openExternal(withKey(`/export/package/${p.id}.pdf`)) },
+    { label: "PDF with notes", icon: "download", onClick: () => openExternal(withKey(`/export/package/${p.id}.pdf?notes=1`)) },
     { label: "Excel (CSV)", icon: "download", onClick: () => openExternal(withKey(`/export/package/${p.id}.csv`)) },
     "sep",
     { label: "Edit…", icon: "edit", onClick: () => editPackage(p) },
-    { label: p.status === "open" ? "Close package" : "Reopen package", icon: "archive", onClick: () => togglePackage(p) },
-    { label: "Delete package…", icon: "trash", onClick: () => deletePackage(p) },
+    { label: p.status === "open" ? "Move to history (close)" : "Back from history (reopen)", icon: "archive", onClick: () => togglePackage(p) },
+    { label: isList ? "Delete list…" : "Delete package…", icon: "trash", onClick: () => deletePackage(p) },
   ]);
 }
 
@@ -1860,7 +2100,7 @@ function renderPackages() {
       <div class="kpi"><b>${p.effort.unknown}</b><span>effort unknown</span></div>
     </div>
     ${testBar(p.tests)}
-    <div class="legend"><span>Checklist: <span style="color:${checkColor(p.checklist)}">${checkSummary(p.checklist)}</span></span><span title="${esc(depsWhy(p.deps))}">Dependency report: <span style="color:${depsColor(p.deps)}">${depsWord(p.deps)} ${depsOk(p.deps)}/3</span></span></div>
+    <div class="legend"><span>Checklist: <span style="color:${checkColor(p.checklist)}">${checkSummary(p.checklist)}</span></span><span title="${esc(depsWhy(p.deps))}">Dependency report: <span style="color:${depsColor(p.deps)}">${depsWord(p.deps)} ${depsOk(p.deps)}/3</span></span>${pkgFu(p) ? `<span title="Things you are still waiting on for the package's issues (Follow-ups)">Follow-ups: <span style="color:var(--warn)">${pkgFu(p)} open</span></span>` : ""}</div>
   </div>`;
   // project filter: only the projects that have packages, plus "No project" when some have none
   const used = new Map();
@@ -1873,23 +2113,50 @@ function renderPackages() {
     ...[...used].map(([id, name]) => [id, name, S.packages.filter((p) => String(p.project_id) === id).length]),
     ...(noProject ? [["none", "No project", S.packages.filter((p) => !p.project_name).length]] : [])]
     .map(([v, l, n]) => `<button data-v="${esc(v)}" class="${(S.pkgProject || "") === v ? "active" : ""}">${esc(l)}<span class="n">${n}</span></button>`).join("")}</div>` : "";
-  const open = shown.filter((p) => p.status === "open");
-  const closed = shown.filter((p) => p.status === "closed");
-  list.innerHTML = chips + `<div class="pkg-grid">${open.map(card).join("")}</div>` +
-    (closed.length ? `<div class="section-title">Closed packages</div><div class="pkg-grid">${closed.map(card).join("")}</div>` : "");
+  // the project's history: packages you closed yourself ("Move to history"); live ones stay as cards until then
+  const past = (p) => p.status === "closed";
+  const active = shown.filter((p) => !past(p) && p.kind !== "list");
+  const lists = shown.filter((p) => !past(p) && p.kind === "list");
+  // a tracking list is a compact row, not a release card: name, size, what came in this week, open in Jira
+  const listRow = (p) => {
+    const its = S.issues.filter((i) => i.packages.includes(p.id));
+    const fresh = Object.values(p.added || {}).filter((d) => daysSince(d) < 7).length;
+    const open = its.filter((i) => effStatus(i).cat !== "done").length;
+    return `<div class="pkg-row pkg-list" data-p="${p.id}">${icon("list")}<b class="grow">${esc(p.name)}</b>
+      ${S.pkgProject ? "" : projectBadge(p)}
+      ${fresh ? `<span class="badge c-blue" title="Added in the last 7 days">${fresh} new this week</span>` : ""}
+      <span class="muted small">${p.items} issue${p.items === 1 ? "" : "s"} · ${open} not done in Jira</span></div>`;
+  };
+  const history = shown.filter(past).sort((a, b) => String(b.stage_updated || b.created || "").localeCompare(String(a.stage_updated || a.created || "")));
+  const projName = !S.pkgProject ? "" : S.pkgProject === "none" ? "No project" : used.get(S.pkgProject) || "";
+  const row = (p) => `<div class="pkg-row" data-p="${p.id}">${icon(p.kind === "list" ? "list" : "package")}<b class="grow">${esc(p.name)}</b>
+    ${S.pkgProject ? "" : projectBadge(p)}${p.kind === "list" ? `<span class="badge c-gray">Tracking list</span>` : stageBadge(p)}${p.status === "closed" ? `<span class="badge c-gray">Closed</span>` : ""}
+    <span class="muted small">${p.items} issue${p.items === 1 ? "" : "s"}</span>
+    <span class="muted small pkg-date" title="${p.stage_updated ? "Stage set on this day" : "Created"}">${esc(fmtDate(p.stage_updated || p.created))}</span></div>`;
+  const tip = !used.size && S.packages.length ? `<div class="muted small" style="margin-bottom:12px">Give packages a project (right-click › Project, or Edit) to filter them by project, e.g. CRM.</div>` : "";
+  list.innerHTML = chips + tip
+    + (lists.length ? `<div class="section-title">Tracking lists<span class="n">${lists.length}</span></div>
+      <div class="pkg-hist" style="margin-bottom:18px">${lists.map(listRow).join("")}</div>` : "")
+    + (active.length ? `<div class="pkg-grid">${active.map(card).join("")}</div>` : `<div class="muted small">No active package${projName ? " in " + esc(projName) : ""}.</div>`)
+    + (history.length ? `<div class="section-title">${projName ? esc(projName) + " · " : ""}History<span class="n">${history.length}</span></div>
+      <div class="pkg-hist">${history.map(row).join("")}</div>` : "");
   $$("#pProject button", list).forEach((b) => b.onclick = () => { S.pkgProject = b.dataset.v; store.set("pkgProject", S.pkgProject); renderPackages(); });
-  $$(".pkg-card", list).forEach((c) => {
+  $$(".pkg-card, .pkg-row", list).forEach((c) => {
     c.onclick = () => { S.pkgId = +c.dataset.p; S.pkgFilter = "all"; S.pkgTab = "items"; renderPackages(); };
     c.oncontextmenu = (ev) => { ev.preventDefault(); const p = pkgById(+c.dataset.p); if (p) packageCardMenu(ev, p); };
   });
 }
 
-async function newPackage(keys, after) {
+// open follow-ups on a package's issues
+function pkgFu(p) { return fuDistinct(S.issues.filter((i) => i.packages.includes(p.id))); }
+
+async function newPackage(keys, after, kind = "release") {
   const v = await formModal({
-    title: "New package",
+    title: kind === "list" ? "New tracking list" : "New package",
     fields: [
-      { name: "name", label: "Package name", placeholder: "e.g. 5 December Release" },
-      { name: "project_id", label: "Project", type: "select", options: projectOptions(), value: S.pkgProject && S.pkgProject !== "none" ? S.pkgProject : "" },
+      { name: "name", label: "Name", placeholder: kind === "list" ? "e.g. Work I took on" : "e.g. 5 December Release" },
+      { name: "kind", label: "Kind", type: "select", options: PKG_KIND_OPTS, value: kind },
+      { name: "project_id", label: "Project", type: "select", options: [...projectOptions(), [NEW_PROJECT, "+ New project…"]], value: S.pkgProject && S.pkgProject !== "none" ? S.pkgProject : "" },
       { name: "target_date", label: "Target date (optional)", type: "date" },
       { name: "description", label: "Description (optional)", type: "textarea" },
     ],
@@ -1897,6 +2164,7 @@ async function newPackage(keys, after) {
   });
   if (!v) return;
   try {
+    if (!(await pickProjectId(v))) return;
     const r = await api("/api/packages", { method: "POST", body: { ...v, keys } });
     S.packages = r.packages;
     toast(`Package "${v.name}" created`);
@@ -1914,19 +2182,28 @@ function renderPackageDetail() {
   box.classList.remove("hidden");
   const byKey = new Map(S.issues.map((i) => [i.key, i]));
   const items = S.issues.filter((i) => i.packages.includes(p.id));
+  const isList = p.kind === "list";
+  const added = isList ? p.added || {} : null;
+  if (isList && (S.pkgTab === "deps" || S.pkgTab === "checks" || S.pkgTab === "code")) S.pkgTab = "items";
   const flt = {
     all: () => true,
+    new7: (i) => !!added && !!added[i.key] && daysSince(added[i.key]) < 7,
     nodone: (i) => effStatus(i).cat !== "done",
     effort: (i) => i.effort.state === "missing" || i.effort.state === "unknown",
     failing: (i) => (i.tests.fail || 0) + (i.tests.blocked || 0) > 0,
     notest: (i) => !Object.values(i.tests).some(Boolean),
     ahead: (i) => !!aheadInfo(i),
+    fu: (i) => fuOpen(i.key) > 0,
   };
   const fcount = (k) => items.filter(flt[k]).length;
-  const list = sortIssues(items.filter(flt[S.pkgFilter] || flt.all));
+  const fuTotal = fuDistinct(items);
+  if (!isList && S.pkgFilter === "new7") S.pkgFilter = "all";
+  const list = isList ? sortIssues(items.filter(flt[S.pkgFilter] || flt.all), S.listSort, added)
+    : sortIssues(items.filter(flt[S.pkgFilter] || flt.all));
   const depsView = S.pkgTab === "deps";
   const checkView = S.pkgTab === "checks";
-  const itemsView = !depsView && !checkView;
+  const codeView = S.pkgTab === "code";
+  const itemsView = !depsView && !checkView && !codeView;
   const c = p.checklist;
   const t = p.tests;
   box.innerHTML = `
@@ -1935,8 +2212,8 @@ function renderPackageDetail() {
       <div class="grow">
         <h2>${esc(p.name)} ${p.status === "closed" ? `<span class="badge c-gray">Closed</span>` : ""}</h2>
         <div class="row-gap" style="margin:4px 0">
-          <button class="btn small-btn" id="pStage" title="Where the package stands (you set it): planning, test, preprod, deployment steps, live">${stageBadge(p)}${icon("chev-down")}</button>
-          ${p.stage_updated ? `<span class="muted small">since ${esc(fmtDate(p.stage_updated))}</span>` : ""}
+          ${isList ? `<span class="badge c-gray">${icon("list")}Tracking list</span>` : `<button class="btn small-btn" id="pStage" title="Where the package stands (you set it): planning, test, preprod, deployment steps, live">${stageBadge(p)}${icon("chev-down")}</button>
+          ${p.stage_updated ? `<span class="muted small">since ${esc(fmtDate(p.stage_updated))}</span>` : ""}`}
           ${projectBadge(p)}
           <span class="legend">${jiraRollup(items)}</span>
         </div>
@@ -1945,46 +2222,62 @@ function renderPackageDetail() {
       <div class="row-gap">
         <a class="btn" href="${esc(withKey(`/report/package/${p.id}`))}" target="_blank" title="Opens in the browser; you can save it as PDF via Print">${icon("file")}Report</a>
         <a class="btn" href="${esc(withKey(`/report/package/${p.id}?notes=1`))}" target="_blank" title="Your notes are included in the report too (internal use)">${icon("note")}Report with notes</a>
+        <button class="btn" id="pPdf" title="Download the report as a PDF file (made on this PC; nothing is sent anywhere)">${icon("download")}PDF</button>
         <a class="btn" href="${esc(withKey(`/export/package/${p.id}.csv`))}" target="_blank">${icon("download")}Excel (CSV)</a>
         <button class="btn" id="pEdit">${icon("edit")}Edit</button>
-        <button class="btn" id="pToggle">${p.status === "open" ? "Close package" : "Reopen"}</button>
-        <button class="icon-btn" id="pDel" title="Delete package">${icon("trash")}</button>
+        <button class="btn" id="pToggle">${p.status === "open" ? "Move to history" : "Reopen"}</button>
+        <button class="icon-btn" id="pDel" title="${isList ? "Delete list" : "Delete package"}">${icon("trash")}</button>
       </div>
     </div>
-    <div class="pkg-stats">
+    ${isList ? `<div class="pkg-stats">
+      <div class="stat"><span>Issues</span><b>${p.items}</b><span>${p.done} done in Jira</span></div>
+      <div class="stat"><span>Added this week</span><b id="pNewWord" class="click" style="color:${fcount("new7") ? "var(--accent)" : "inherit"}" title="Show the issues added in the last 7 days">${fcount("new7")}</b><span>in the last 7 days</span></div>
+      <div class="stat"><span>Not done in Jira</span><b>${fcount("nodone")}</b><span>${jiraRollup(items) || "&nbsp;"}</span></div>
+      <div class="stat"><span>Total effort</span><b>${days(p.days) || 0} md</b><span>${p.effort.given} given · ${p.effort.missing + p.effort.unknown} missing</span></div>
+      <div class="stat"><span>Test cases</span><b>${t.pass + t.fail + t.blocked + t.todo}</b>${testBar(t)}</div>
+    </div>` : `<div class="pkg-stats">
       <div class="stat"><span>Issues</span><b>${p.items}</b><span>${p.done} done in Jira</span></div>
       <div class="stat"><span>Total effort</span><b>${days(p.days) || 0} md</b><span>${p.effort.given} given · ${p.effort.partial} partial</span></div>
       <div class="stat"><span>Effort missing</span><b style="color:${p.effort.missing ? "var(--bad)" : "inherit"}">${p.effort.missing + p.effort.unknown}</b><span>${p.effort.missing} not given · ${p.effort.unknown} unknown</span></div>
       <div class="stat"><span>Test cases</span><b>${t.pass + t.fail + t.blocked + t.todo}</b>${testBar(t)}</div>
       <div class="stat"><span>Release checklist</span><b id="pCheckWord" class="click" style="color:${checkColor(c)}" title="Open the release checklist">${checkSummary(c)}</b><span>${c.total - c.open} / ${c.total} done or not needed</span></div>
       <div class="stat"><span>Dependency report</span><b id="pDepsWord" class="click" style="color:${depsColor(p.deps)}" title="Open the package's dependency report">${depsWord(p.deps)}</b><span id="pDepsWhy" title="${esc(depsWhy(p.deps))}">${depsOk(p.deps)} / 3 parts settled</span></div>
-    </div>
+      <div class="stat"><span>Follow-ups</span><b id="pFuWord" class="click" style="color:${fuTotal ? "var(--warn)" : "inherit"}" title="Show the issues you are still waiting on someone for">${fuTotal}</b><span>${fuTotal ? `open on ${fcount("fu")} issue${fcount("fu") === 1 ? "" : "s"}` : "nothing open"}</span></div>
+    </div>`}
     <div class="toolbar">
-      <div class="chips" id="pTab"><button data-v="items" class="${itemsView ? "active" : ""}">${icon("list")}Issues<span class="n">${items.length}</span></button><button data-v="checks" class="${checkView ? "active" : ""}" title="What must be settled before the release: Jira, tests, dependency report, security scan check and your own items">${icon("check")}Checklist<span class="n" style="color:${checkColor(c)}">${c.ready ? "✓" : c.open}</span></button><button data-v="deps" class="${depsView ? "active" : ""}" title="Configuration, DB script and rollback, impact analysis: one block for the package">${icon("file")}Dependency report<span id="pDepsMark">${depTabMark(p.deps)}</span></button></div>
-      ${!itemsView ? "" : `<div class="chips" id="pFilter">${[["all", "All"], ["nodone", "Not done in Jira"], ["effort", "Effort missing"], ["failing", "Failed / blocked tests"], ["notest", "No test cases"], ["ahead", "Jira status behind"]]
+      ${isList ? "" : `<div class="chips" id="pTab"><button data-v="items" class="${itemsView ? "active" : ""}">${icon("list")}Issues<span class="n">${items.length}</span></button><button data-v="checks" class="${checkView ? "active" : ""}" title="What must be settled before the release: Jira, tests, dependency report, security scan check and your own items">${icon("check")}Checklist<span class="n" style="color:${checkColor(c)}">${c.ready ? "✓" : c.open}</span></button><button data-v="deps" class="${depsView ? "active" : ""}" title="Configuration, DB script and rollback, impact analysis: one block for the package">${icon("file")}Dependency report<span id="pDepsMark">${depTabMark(p.deps)}</span></button><button data-v="code" class="${codeView ? "active" : ""}" title="Where each issue is in the code (local git, read-only) and your / the AI agent's code check notes">${icon("search")}Code check</button></div>`}
+      ${!itemsView ? "" : `<div class="chips" id="pFilter">${(isList ? [["all", "All"], ["new7", "Added this week"], ["nodone", "Not done in Jira"], ["effort", "Effort missing"], ["notest", "No test cases"], ["ahead", "Jira status behind"]]
+        : [["all", "All"], ["nodone", "Not done in Jira"], ["effort", "Effort missing"], ["failing", "Failed / blocked tests"], ["notest", "No test cases"], ["ahead", "Jira status behind"], ["fu", "Open follow-ups"]])
         .map(([k, l]) => `<button data-v="${k}" class="${S.pkgFilter === k ? "active" : ""}">${l}<span class="n">${fcount(k)}</span></button>`).join("")}</div>
       <span class="grow"></span>
       <input id="pAddKeys" placeholder="Add by key: DEMO-7160, APP-245" style="width:280px">
       <button class="btn" id="pAddBtn">${icon("plus")}Add</button>
       <button class="btn" id="pAddLocal" title="An item that is not in Jira (kept only in Radar)">${icon("plus")}Item not in Jira</button>`}
     </div>
-    ${checkView ? `<div id="pChecks" class="pkg-checks">${checklistHtml(c)}</div>` : depsView ? `<div id="pDeps" class="pkg-deps"><div class="muted small">Loading…</div></div>` : `
+    ${codeView ? `<div id="pCode" class="pkg-code"><div class="muted small">Loading…</div></div>` : checkView ? `<div id="pChecks" class="pkg-checks">${checklistHtml(c)}</div>` : depsView ? `<div id="pDeps" class="pkg-deps"><div class="muted small">Loading…</div></div>` : `
     <div class="table-wrap"><table class="grid" id="pkgTable"></table></div>
-    ${items.length ? "" : `<div class="empty"><h3>Package is empty</h3><div>Select issues on the Issues screen and use <b>Add to package</b>, type keys above, or add an <b>item not in Jira</b>.</div></div>`}`}`;
+    ${items.length ? "" : `<div class="empty"><h3>${isList ? "List is empty" : "Package is empty"}</h3><div>Select issues on the Issues screen and use <b>Add to package</b>, type keys above, or add an <b>item not in Jira</b>.</div></div>`}`}`;
   $("#pBack").onclick = () => { S.pkgId = null; renderPackages(); };
   $$("#pTab button").forEach((b) => b.onclick = () => { S.pkgTab = b.dataset.v; renderPackageDetail(); });
-  $("#pDepsWord").onclick = () => { S.pkgTab = "deps"; renderPackageDetail(); };
-  $("#pCheckWord").onclick = () => { S.pkgTab = "checks"; renderPackageDetail(); };
+  if (isList) $("#pNewWord").onclick = () => { S.pkgFilter = "new7"; renderPackageDetail(); };
+  else {
+    $("#pDepsWord").onclick = () => { S.pkgTab = "deps"; renderPackageDetail(); };
+    $("#pCheckWord").onclick = () => { S.pkgTab = "checks"; renderPackageDetail(); };
+    $("#pFuWord").onclick = () => { S.pkgTab = "items"; S.pkgFilter = "fu"; renderPackageDetail(); };
+  }
   bindPackageHead(p);
   if (depsView) return loadPackageDeps(p);
   if (checkView) return bindChecklist(p);
+  if (codeView) return window.Code ? window.Code.packageView(p, $("#pCode")) : undefined;
   const table = $("#pkgTable");
-  table.innerHTML = tableHead({ noSelect: true, remove: true }) + "<tbody>" + list.map((i) => issueRow(i, { noSelect: true, remove: true, hidePackages: true })).join("") + "</tbody>";
+  const own = isList ? { sort: S.listSort, onSort: (v) => { S.listSort = v; store.set("listSort", v); } } : {};
+  table.innerHTML = tableHead({ noSelect: true, remove: true, added, ...own }) + "<tbody>" + list.map((i) => issueRow(i, { noSelect: true, remove: true, hidePackages: true, added })).join("") + "</tbody>";
   if (!items.length) table.parentElement.classList.add("hidden");
   bindTable(table, list, {
+    ...own,
     rerender: renderPackageDetail,
     onRemove: async (k) => {
-      try { await api(`/api/packages/${p.id}/items/remove`, { method: "POST", body: { keys: [k] } }); toast(`${k} removed from the package`); await refreshKeys([k]); } catch (e) { fail(e); }
+      try { await api(`/api/packages/${p.id}/items/remove`, { method: "POST", body: { keys: [k] } }); toast(`${k} removed from the ${isList ? "list" : "package"}`); await refreshKeys([k]); } catch (e) { fail(e); }
     },
   });
   $$("#pFilter button").forEach((b) => b.onclick = () => { S.pkgFilter = b.dataset.v; renderPackageDetail(); });
@@ -1996,8 +2289,13 @@ function renderPackageDetail() {
 
 // header buttons of the package screen (both the Issues and the Dependency report view)
 function bindPackageHead(p) {
-  $("#pStage").onclick = (ev) => stageMenu(ev.currentTarget, p);
+  if ($("#pStage")) $("#pStage").onclick = (ev) => stageMenu(ev.currentTarget, p);  // tracking lists have no stage
   $("#pEdit").onclick = () => editPackage(p);
+  $("#pPdf").onclick = (ev) => showMenu(ev.currentTarget, [
+    { hint: "Report as PDF" },
+    { label: "PDF", icon: "download", onClick: () => openExternal(withKey(`/export/package/${p.id}.pdf`)) },
+    { label: "PDF with notes", icon: "note", onClick: () => openExternal(withKey(`/export/package/${p.id}.pdf?notes=1`)) },
+  ]);
   $("#pToggle").onclick = () => togglePackage(p);
   $("#pDel").onclick = () => deletePackage(p);
 }
@@ -2235,6 +2533,7 @@ function renderSettings() {
   renderTypes();
   renderHidden();
   renderRules();
+  if (window.Code) window.Code.renderSettings();
   if (window.Pomo) window.Pomo.renderSettings();
   renderStorage();
   renderUsage();
@@ -2470,6 +2769,9 @@ const LOOK_TONES = {
     ["paper", "Paper", "Warm, easy on the eyes", ["#f6f3ec", "#f9f6ef", "#fffdf8", "#e8e2d6", "#221d16", "#7b7266"]],
     ["mist", "Mist", "Soft blue-grey", ["#eef2f7", "#e7edf5", "#fbfcfe", "#dbe3ed", "#0f1a2b", "#64748b"]],
     ["contrast", "High contrast", "Sharper text and lines", ["#ffffff", "#ffffff", "#ffffff", "#8f97a6", "#000000", "#464c59"]],
+    ["sage", "Sage", "Soft green-grey, restful", ["#f1f4f0", "#edf1eb", "#fcfdfb", "#dde4db", "#18211a", "#66756a"]],
+    ["arctic", "Arctic", "Cool snow grey", ["#eceff4", "#e5e9f0", "#f8f9fb", "#d8dee9", "#2e3440", "#6b7488"]],
+    ["blush", "Blush", "Warm rosy white", ["#f8f3f2", "#f6efed", "#fffcfb", "#ece1de", "#261b1a", "#806f6c"]],
   ],
   dark: [
     ["charcoal", "Charcoal", "Warm dark grey (Radix sand)", ["#191918", "#151514", "#1f1f1e", "#2c2c2a", "#eeeeec", "#95938c"]],
@@ -2477,13 +2779,18 @@ const LOOK_TONES = {
     ["graphite", "Graphite", "Neutral grey", ["#151515", "#191919", "#1e1e1e", "#2e2e2e", "#ececec", "#999999"]],
     ["dim", "Dim", "Softer, lower contrast", ["#1f2430", "#232937", "#272d3a", "#353d4c", "#dfe4ec", "#919bab"]],
     ["black", "Black", "True black, for OLED", ["#000000", "#060607", "#0c0c0e", "#1f1f25", "#f2f2f4", "#8d8d97"]],
+    ["arctic", "Arctic", "Blue-grey night, soft contrast", ["#2e3440", "#2a2f3a", "#3b4252", "#434c5e", "#eceff4", "#a3abbd"]],
+    ["forest", "Forest", "Deep green-black", ["#111915", "#0f1612", "#17211c", "#24332b", "#e4ece7", "#87998e"]],
+    ["plum", "Plum", "Dark violet", ["#17131c", "#141019", "#1e1925", "#2d2638", "#ece7f2", "#968ba5"]],
+    ["mocha", "Mocha", "Warm coffee brown", ["#1c1814", "#18150f", "#241f1a", "#342c25", "#f0e9e1", "#9d9184"]],
   ],
 };
 // [id, name, on light, on dark]
 const LOOK_ACCENTS = [
   ["peach", "Peach (logo)", "#d4733a", "#f4a261"], ["blue", "Blue", "#2563eb", "#6ea0ff"], ["indigo", "Indigo", "#4f46e5", "#8f95ff"], ["violet", "Violet", "#7c3aed", "#b48dff"],
   ["teal", "Teal", "#0d7f80", "#4fd1c5"], ["green", "Green", "#15803d", "#4ade80"], ["amber", "Amber", "#b45309", "#f5b544"],
-  ["rose", "Rose", "#db2777", "#f472b6"], ["crimson", "Crimson", "#c8102e", "#ff6b7a"],
+  ["rose", "Rose", "#db2777", "#f472b6"], ["crimson", "Crimson", "#c8102e", "#ff6b7a"], ["sky", "Sky", "#0277b5", "#38bdf8"],
+  ["slate", "Slate", "#475569", "#a5b4c8"],
 ];
 const sysDark = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -2529,6 +2836,9 @@ async function saveLook(patch) {
   } catch (e) { fail(e); }
 }
 
+// the Calm preview tile: page, side, panel, border, text, muted (same order as LOOK_TONES)
+const CALM_MOCK = { light: ["#f3f4f2", "#eef0ed", "#fbfbfa", "#e1e4e0", "#1c2124", "#5f686d"],
+  dark: ["#16191b", "#131618", "#1c2023", "#272c30", "#e3e6e6", "#8e979b"] };
 function renderLook() {
   const box = $("#sLook");
   if (!box) return;
@@ -2551,8 +2861,9 @@ function renderLook() {
     </div></div>
     <div class="ap-row"><div class="ap-l">Style<small>Type, shapes, lists</small></div><div class="ap-styles">${[
       ["soft", "Todoist", "Calm lists, round checks, Inter font, few boxes"],
+      ["calm", "Calm", "Low-glare tinted page, quiet tables, tabular numbers; its own colours"],
       ["classic", "Classic", "The earlier look: cards, pills, Segoe UI"]].map(([id, name, hint]) => {
-        const c = (LOOK_TONES[theme].find((x) => x[0] === a[theme + "_tone"]) || LOOK_TONES[theme][0])[3];
+        const c = id === "calm" ? CALM_MOCK[theme] : (LOOK_TONES[theme].find((x) => x[0] === a[theme + "_tone"]) || LOOK_TONES[theme][0])[3];
         const acc = LOOK_ACCENTS.find((x) => x[0] === a.accent) || LOOK_ACCENTS[0];
         const st = `--m-bg:${c[0]};--m-side:${c[1]};--m-panel:${c[2]};--m-bd:${c[3]};--m-text:${c[4]};--m-mut:${c[5]};--accent:${theme === "light" ? acc[2] : acc[3]}`;
         const on = a.style === id;
@@ -2560,8 +2871,9 @@ function renderLook() {
           <span class="ap-mock ${id}" style="${st}"><span class="ms"><i></i><i></i><i></i></span><span class="mm"><span class="mc"><i></i><i></i></span><span class="mc"><i></i><i></i></span></span></span>
           <b>${name}${on ? icon("check") : ""}</b><small>${hint}</small></button>`;
       }).join("")}</div></div>
-    <div class="ap-row"><div class="ap-l">Light theme</div><div>${tones("light")}</div></div>
-    <div class="ap-row"><div class="ap-l">Dark theme</div><div>${tones("dark")}</div></div>
+    ${a.style === "calm" ? `<div class="ap-row"><div class="ap-l">Theme colours</div><div class="ap-hint" style="margin:0">Calm brings its own low-glare light and dark colours. The light / dark tones below apply to Todoist and Classic.</div></div>` : ""}
+    <div class="ap-row ${a.style === "calm" ? "ap-off" : ""}"><div class="ap-l">Light theme</div><div>${tones("light")}</div></div>
+    <div class="ap-row ${a.style === "calm" ? "ap-off" : ""}"><div class="ap-l">Dark theme</div><div>${tones("dark")}</div></div>
     <div class="ap-row"><div class="ap-l">Accent<small>Buttons, selection, links</small></div><div>
       <div class="ap-accents">${LOOK_ACCENTS.map(([id, name, lc, dc]) =>
         `<button class="ap-acc ${a.accent === id ? "on" : ""}" data-k="accent" data-v="${id}" title="${name}" style="background:${theme === "light" ? lc : dc}">${icon("check")}</button>`).join("")}</div>
@@ -2644,10 +2956,15 @@ function globalSearch() {
   if (document.documentElement.dataset.popout) return;
   const m = $("#modal");
   m.classList.add("gs");
+  // scope: what to search; on the Notes screen it starts with note pages only (Tab / Shift+Tab switches)
+  const SCOPES = [["all", "All"], ["notes", "Notes"], ["issues", "Issues"], ["tasks", "Tasks"]];
+  let scope = S.view === "notes" ? "notes" : "all";
   m.innerHTML = `<div class="input-icon">${icon("search")}<input id="gsIn" placeholder="Search issues, note pages, tasks… or a screen name" autocomplete="off"></div>
-    <div class="gs-list" id="gsList"></div><div class="gs-foot muted small">↑ ↓ choose · Enter open · Esc close</div>`;
+    <div class="chips gs-scope" id="gsScope">${SCOPES.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join("")}</div>
+    <div class="gs-list" id="gsList"></div><div class="gs-foot muted small">↑ ↓ choose · Enter open · Tab scope · "exact phrase" · Esc close</div>`;
   $("#modalBack").classList.remove("hidden");
   let items = [], idx = 0, remote = { pages: [], tasks: [] }, timer = 0;
+  const snip = (s) => s && s.parts && s.parts.length ? `<div class="gs-snip">${s.pre ? "…" : ""}${s.parts.map((x) => x.m ? `<mark>${esc(x.t)}</mark>` : esc(x.t)).join("")}${s.post ? "…" : ""}</div>` : "";
   const SCREENS = NAV.map((n) => ({ kind: "screen", id: n.id, title: n.title, icon: n.icon }));
   const local = (q) => {
     const f = foldTr(q).trim();
@@ -2659,18 +2976,22 @@ function globalSearch() {
       if (i.key === up || i.key.startsWith(up)) return true;
       const hay = foldTr(i.key + " " + i.summary + " " + (i.assignee || ""));
       return terms.every((t) => hay.includes(t));
-    }).sort((a, b) => (b.key === up) - (a.key === up) || String(b.updated).localeCompare(String(a.updated))).slice(0, 8);
+    }).sort((a, b) => (b.key === up) - (a.key === up) || String(b.updated).localeCompare(String(a.updated))).slice(0, scope === "issues" ? 30 : 8);
     return { issues, screens };
   };
   const paint = () => {
     const q = $("#gsIn").value;
     const l = local(q);
+    if (scope !== "all") l.screens = [];
+    if (scope !== "all" && scope !== "issues") l.issues = [];
+    $$("#gsScope button").forEach((b) => b.classList.toggle("active", b.dataset.v === scope));
+    $("#gsIn").placeholder = { all: "Search issues, note pages, tasks… or a screen name", notes: "Search in your notes (title and text)", issues: "Search issues: key, summary, assignee", tasks: "Search task cards" }[scope];
     const scr = l.screens.map((s) => ({ kind: "screen", id: s.id, html: `${icon(s.icon)}<span class="grow gs-t">Go to ${esc(s.title)}</span>` }));
     const first = q.trim() && scr.length ? scr : [];  // a typed screen name ("tas" -> Tasks) comes first
     items = [
       ...first,
       ...l.issues.map((i) => ({ kind: "issue", key: i.key, html: `<span class="gs-k">${esc(i.key)}</span><span class="grow gs-t">${esc(i.summary)}</span>${statusCell(i).replace(/<div class="jira-was"[\s\S]*?<\/div>/, "")}` })),
-      ...remote.pages.map((p) => ({ kind: "page", id: p.id, html: `${icon("note")}<span class="grow gs-t">${esc(p.title || "(Untitled)")}</span><span class="muted small">${esc(p.notebook || "")} › ${esc(p.section || "")}</span>` })),
+      ...remote.pages.map((p) => ({ kind: "page", id: p.id, html: `${icon("note")}<div class="grow gs-pg"><div class="gs-row"><span class="grow gs-t">${esc(p.title || "(Untitled)")}</span><span class="muted small">${esc(p.notebook || "")} › ${esc(p.section || "")}</span></div>${snip(p.snippet)}</div>` })),
       ...remote.tasks.map((t) => ({ kind: "task", id: t.id, html: `${icon("board")}<span class="grow gs-t">${esc(t.title)}</span>${t.issue_key ? `<span class="gs-k">${esc(t.issue_key)}</span>` : ""}<span class="muted small">${t.archived ? "archived" : t.done ? "done" : ""}</span>` })),
       ...(first.length ? [] : scr),
     ];
@@ -2689,11 +3010,11 @@ function globalSearch() {
   const fetchRemote = () => {
     clearTimeout(timer);
     const q = $("#gsIn").value.trim();
-    if (q.length < 2) { remote = { pages: [], tasks: [] }; return; }
+    if (q.length < 2 || scope === "issues") { remote = { pages: [], tasks: [] }; return; }
     const seq = ++searchSeq;
     timer = setTimeout(async () => {
       try {
-        const r = await api("/api/find?q=" + encodeURIComponent(q));
+        const r = await api("/api/find?q=" + encodeURIComponent(q) + "&scope=" + scope);
         if (seq === searchSeq && $("#gsIn")) { remote = r; paint(); }
       } catch (e) { /* the local results stay */ }
     }, 160);
@@ -2713,7 +3034,14 @@ function globalSearch() {
     else if (ev.key === "ArrowDown") { ev.preventDefault(); idx = Math.min(idx + 1, items.length - 1); paint(); }
     else if (ev.key === "ArrowUp") { ev.preventDefault(); idx = Math.max(idx - 1, 0); paint(); }
     else if (ev.key === "Enter") { ev.preventDefault(); pick(idx); }
+    else if (ev.key === "Tab") {
+      ev.preventDefault();
+      const n = SCOPES.findIndex((s) => s[0] === scope);
+      setScope(SCOPES[(n + (ev.shiftKey ? SCOPES.length - 1 : 1)) % SCOPES.length][0]);
+    }
   };
+  const setScope = (v) => { scope = v; idx = 0; remote = { pages: [], tasks: [] }; paint(); fetchRemote(); $("#gsIn").focus(); };
+  $$("#gsScope button").forEach((b) => b.onclick = () => setScope(b.dataset.v));
   document.addEventListener("keydown", onKey, true);
   $("#gsIn").oninput = () => { idx = 0; remote = { pages: [], tasks: [] }; paint(); fetchRemote(); };
   $("#modalBack").onclick = (ev) => { if (ev.target.id === "modalBack") close(); };
@@ -2727,6 +3055,49 @@ document.addEventListener("keydown", (ev) => {
     if ($("#modalBack").classList.contains("hidden")) globalSearch();
   }
 });
+
+// ------------------------------------------------------------------ keyboard: Alt+1…9 screens, ? shortcut list
+const SHORTCUTS = [
+  ["Anywhere", [["Ctrl K", "Search issues, note pages, tasks and screens"], ["Ctrl Space", "Quick add a task (or Ctrl Shift A)"],
+    ["Alt 1 … 9", "Open a screen, in menu order"], ["Ctrl .", "Collapse or expand the left menu"], ["?", "This list"],
+    ["Esc", "Close the open panel, menu or window"]]],
+  ["Issues", [["/", "Focus the search box"], ["Ctrl Enter", "Save the note in the issue panel"]]],
+  ["Tasks list", [["↑ ↓ or J K", "Move the selection"], ["Space", "Complete the selected task"], ["Enter", "Open it"],
+    ["T M", "Due today / tomorrow"], ["1 … 4", "Priority"]]],
+  ["Board", [["Ctrl Click", "Open the card's issue in Jira"]]],
+  ["Notes", [["Ctrl S", "Save now (it also saves as you type)"], ["Ctrl \\", "Show or hide the page tree"]]],
+  ["Calendar", [["← →", "Previous / next"], ["T", "Today"]]],
+];
+function showShortcuts() {
+  if (!$("#modalBack").classList.contains("hidden")) return;
+  const m = $("#modal");
+  const keys = (s) => s.split(" ").map((p) => (p === "…" || p === "or") ? `<span class="muted">${p}</span>` : `<kbd>${esc(p)}</kbd>`).join(" ");
+  m.classList.add("wide", "keys");
+  m.innerHTML = `<h3>Keyboard shortcuts</h3><div class="keys-grid">${SHORTCUTS.map(([g, rows]) =>
+    `<div class="keys-g"><h4>${esc(g)}</h4>${rows.map(([k, d]) => `<div class="keys-r"><span class="keys-k">${keys(k)}</span><span>${esc(d)}</span></div>`).join("")}</div>`).join("")}</div>
+    <div class="actions"><span class="muted small grow">Hover a menu item to see its Alt shortcut.</span><button class="btn primary" data-a="ok">Close</button></div>`;
+  $("#modalBack").classList.remove("hidden");
+  const done = () => { $("#modalBack").classList.add("hidden"); m.classList.remove("wide", "keys"); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (ev) => { if (ev.key === "Escape" || ev.key === "Enter" || ev.key === "?") { ev.preventDefault(); ev.stopPropagation(); done(); } };
+  document.addEventListener("keydown", onKey, true);
+  $('[data-a="ok"]', m).onclick = done;
+  $("#modalBack").onclick = (ev) => { if (ev.target.id === "modalBack") done(); };
+}
+function bindKeys() {
+  $("#gsBtn").onclick = globalSearch;
+  $("#keysBtn").onclick = showShortcuts;
+  document.addEventListener("keydown", (ev) => {
+    const free = $("#modalBack").classList.contains("hidden") && !($(".qa-back") && !$(".qa-back").classList.contains("hidden"));
+    if (!free || ev.ctrlKey || ev.metaKey) return;
+    if (ev.altKey && /^Digit[1-9]$/.test(ev.code)) {  // code, not key: the same on every keyboard layout
+      const n = NAV[+ev.code.slice(5) - 1];
+      if (n) { ev.preventDefault(); go(n.id); }
+      return;
+    }
+    const el = document.activeElement;
+    if (ev.key === "?" && !ev.altKey && !/INPUT|TEXTAREA|SELECT/.test(el.tagName) && !el.isContentEditable) { ev.preventDefault(); showShortcuts(); }
+  });
+}
 
 // ------------------------------------------------------------------ boot
 
@@ -2744,6 +3115,41 @@ document.addEventListener("keydown", (ev) => {
 
 // A note window (/?note=<id>): only that page, no menus; the issue list (~1 MB) is not loaded, only the issues
 // the page mentions (for their status chips).
+// ------------------------------------------------------------------ writes of the AI agent bridge
+// The MCP bridge (DeepSeek, OpenCode, Claude Code ...) is another process writing the same database; it stamps
+// the areas it touched and the window polls the stamps, then refreshes only those screens.
+const ext = { seen: null, busy: false };
+async function checkExternal() {
+  if (ext.busy || document.hidden) return;
+  ext.busy = true;
+  try {
+    const a = (await api("/api/external")).areas || {};
+    const prev = ext.seen;
+    ext.seen = a;
+    if (!prev) return;  // first look: only the baseline
+    const changed = new Set(Object.keys(a).filter((k) => a[k] !== prev[k]));
+    if (changed.size) await applyExternal(changed);
+  } catch (e) { /* next round */ } finally { ext.busy = false; }
+}
+async function applyExternal(ch) {
+  const popout = document.documentElement.dataset.popout === "1";
+  if (!popout) {
+    if (ch.has("issues")) softReload();  // packages, tests and local bugs come with the issue list
+    else if (ch.has("tasks") || ch.has("followups")) { await loadState(); renderNav(); }  // menu counters
+  }
+  if (ch.has("notes") && window.Notes) await window.Notes.external();
+  if (popout) return;
+  if (ch.has("issues") && window.Code) window.Code.external();  // one-line summaries in an open Compare window
+  if (ch.has("tasks") && window.Tasks) await window.Tasks.external();
+  if (ch.has("followups") && window.Followups && S.view === "followups") window.Followups.show();
+}
+function watchExternal() {
+  checkExternal();
+  setInterval(checkExternal, 4000);
+  window.addEventListener("focus", checkExternal);
+  document.addEventListener("visibilitychange", checkExternal);
+}
+
 async function bootNoteWindow(pid) {
   const root = document.documentElement;
   root.dataset.popout = "1";
@@ -2757,6 +3163,7 @@ async function bootNoteWindow(pid) {
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-notes"));
     const N = await loadNotes();
     await N.showWindow(pid);
+    watchExternal();
   } catch (e) { fail(e); }
 }
 
@@ -2767,12 +3174,14 @@ async function boot() {
   bindQuickAdd();
   bindFilterInputs();
   bindBulk();
+  bindKeys();
   bindSettings();
   setInterval(() => api("/api/heartbeat", { method: "POST", body: {} }).catch(() => {}), 15000);
   const wanted = (location.hash || "").slice(1);
   if (["notes", "tasks", "issues", "packages", "settings"].includes(wanted)) { S.view = wanted; history.replaceState(null, "", "/"); }
   try {
     await reloadAll();
+    watchExternal();
     if (S.sync.running) pollSync();
     if (!S.cfg.jira.token_set && S.view !== "settings") go("settings");
   } catch (e) { fail(e); }

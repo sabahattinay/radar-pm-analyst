@@ -10,7 +10,7 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 import logging
 import threading
 
-from . import APP_ID, APP_NAME, BASE_DIR, VERSION, calendars, config, jira, local_items, notes, report, store, sync, tasks
+from . import APP_ID, APP_NAME, BASE_DIR, VERSION, calendars, codetrace, config, followups, jira, local_items, notes, notify, reminders, report, store, sync, tasks
 
 WEB_DIR = os.path.join(BASE_DIR, "web")
 app = Flask(__name__, static_folder=None)
@@ -113,7 +113,7 @@ def focus():
             if data.get("raise"):  # pomodoro time is up: Windows lets only the active app take the foreground,
                 win.on_top = True  # so the window is put on top for a moment instead
                 win.on_top = False
-            if view in ("notes", "tasks", "issues", "packages", "calendar", "settings"):
+            if view in ("notes", "tasks", "issues", "packages", "calendar", "followups", "settings"):
                 win.evaluate_js(f"window.pfGo && window.pfGo('{view}')")
         except Exception:
             pass
@@ -126,14 +126,20 @@ def heartbeat():
     return jsonify(ok=True)
 
 
+# writes of the AI agent bridge (separate process): the window polls this and refreshes the touched screens
+@app.get("/api/external")
+def external():
+    return jsonify(areas=store.external_changes())
+
+
 @app.get("/api/state")
 def get_state():
     return jsonify(version=VERSION, config=config.public(), tags=store.list_tags(),
                    packages=store.list_packages(), sprints=store.sprints(), sync=sync.status(),
                    colors=store.TAG_COLORS, envs=store.ENVS, tasks_open=tasks.open_count(),
                    projects=tasks.list_projects(include_archived=False),
-                   changes_new=store.changes_since(config.load().get("changes_seen", "")),
-                   local=local_items.options())
+                   changes_new=store.changes_since(config.load().get("changes_seen", "")), reminders=reminders.counts(),
+                   local=local_items.options(), followups=_fu_counts())
 
 
 # ---------------------------------------------------------------- settings / Jira
@@ -198,6 +204,10 @@ def save_settings():
                 cfg["task_goal"].update(config.check_task_goal(data["task_goal"]))
             except ValueError as e:
                 raise BadRequest(str(e))
+        if "code_repos" in data:
+            cfg["code_repos"] = codetrace.check_repos(data["code_repos"])
+        if "code_days" in data:
+            cfg["code_days"] = codetrace.check_days(data["code_days"])
     cfg = config.update(fn)
     if "hide_rules" in data:  # issues a new rule hides leave the cache now, not only at the next sync
         store.prune_hidden((), cfg["hide_rules"])
@@ -374,6 +384,7 @@ def issue(key):
     key = check_key(key)
     item = store.get_issue(key)
     item["note_pages"] = notes.pages_for_key(key)
+    item["followups"] = followups.for_key(key)
     return jsonify(issue=item)
 
 
@@ -485,6 +496,20 @@ def notes_new_page():
     return jsonify(id=pid, page=notes.get_page(pid))
 
 
+@app.get("/api/notes/pages/<int:pid>/tasks")
+def notes_page_sent(pid):
+    return jsonify(sent=notes.sent_items(pid))
+
+
+@app.post("/api/notes/pages/<int:pid>/tasks")
+def notes_page_to_tasks(pid):
+    items = body().get("items")
+    if not isinstance(items, list) or len(items) > 200:
+        raise BadRequest("Invalid list.")
+    made = notes.send_to_tasks(pid, items)
+    return jsonify(created=len(made), sent=notes.sent_items(pid), open_count=tasks.open_count())
+
+
 @app.get("/api/notes/pages/<int:pid>")
 def notes_page(pid):
     page = notes.get_page(pid)
@@ -560,11 +585,15 @@ def notes_popout_top(pid):
 
 @app.get("/api/find")
 def global_search():
-    """Ctrl+K from any screen: note pages (full text) and task cards. Issues are searched in the page (already loaded)."""
+    """Ctrl+K from any screen: note pages (full text) and task cards. Issues are searched in the page (already loaded).
+    scope: all (8 of each) | notes (20 pages) | tasks (20 cards)."""
     q = request.args.get("q", "").strip()[:200]
-    if len(q) < 2:
+    scope = request.args.get("scope") or "all"
+    if len(q) < 2 or scope not in ("all", "notes", "tasks"):
         return jsonify(pages=[], tasks=[])
-    return jsonify(pages=notes.search(q, limit=8), tasks=tasks.search_tasks(q, limit=8))
+    n = 8 if scope == "all" else 20
+    return jsonify(pages=notes.search(q, limit=n) if scope != "tasks" else [],
+                   tasks=tasks.search_tasks(q, limit=n) if scope != "notes" else [])
 
 
 @app.get("/api/notes/search")
@@ -734,7 +763,7 @@ def changes_seen():
 def new_package():
     d = body()
     pid = store.create_package(d.get("name"), d.get("description", ""), d.get("target_date", ""), d.get("stage") or "planning",
-                               d.get("project_id"))
+                               d.get("project_id"), d.get("kind") or "release")
     if d.get("keys"):
         store.add_to_package(pid, keys_from(d))
     return jsonify(id=pid, packages=store.list_packages())
@@ -753,7 +782,8 @@ def edit_package(pid):
     d = body()
     extra = {"project_id": d["project_id"]} if "project_id" in d else {}
     store.update_package(pid, name=d.get("name"), description=d.get("description"),
-                         target_date=d.get("target_date"), status=d.get("status"), stage=d.get("stage"), **extra)
+                         target_date=d.get("target_date"), status=d.get("status"), stage=d.get("stage"),
+                         kind=d.get("kind"), **extra)
     return jsonify(packages=store.list_packages())
 
 
@@ -812,12 +842,131 @@ def remove_items(pid):
     return jsonify(packages=store.list_packages())
 
 
+# ---------------------------------------------------------------- code trace + code check notes (0.60.0)
+
+@app.get("/api/code/trace")
+def code_trace():
+    """Where an issue is in the code (local git clones, read-only) and its code check notes in packages."""
+    keys = [check_key(k) for k in (request.args.get("keys") or "").split(",") if k.strip()][:50]
+    if not keys:
+        raise BadRequest("Give at least one issue key.")
+    out = codetrace.trace(keys)
+    if len(keys) == 1:
+        out["checks"] = codetrace.checks_for_key(keys[0])
+        out["links"] = codetrace.links_for_key(keys[0])
+        out["line"] = codetrace.lines_for(keys).get(keys[0])
+    out["fetch"] = codetrace.fetch_state()
+    return jsonify(out)
+
+
+@app.get("/api/code/package/<int:pid>")
+def code_package(pid):
+    p = store.get_package(pid)
+    if not p:
+        abort(404)
+    out = codetrace.summary(p["keys"])
+    out["checks"] = codetrace.checks_for_package(pid)
+    out["status"] = codetrace.package_status(pid, p["keys"])
+    out["fetch"] = codetrace.fetch_state()
+    return jsonify(out)
+
+
+@app.put("/api/code/package/<int:pid>/target")
+def code_target(pid):
+    """The release (or branch) the package goes into, per repo; '' clears it."""
+    d = body()
+    return jsonify(targets=codetrace.set_target(pid, str(d.get("repo") or ""), d.get("ref")))
+
+
+@app.get("/api/code/refs")
+def code_refs():
+    return jsonify(codetrace.refs_of(request.args.get("repo") or ""))
+
+
+@app.get("/api/code/compare")
+def code_compare():
+    """What one branch holds that another does not, per issue (develop vs master, develop vs a release ...)."""
+    a = request.args
+    out = codetrace.compare(a.get("repo") or "", a.get("base") or "", a.get("target") or "")
+    by_key = {i["key"]: i for i in store.list_issues()} if (out["not_moved"] or out["partly"] or out["moved"] or out["base_only"]) else {}
+    for g in out["not_moved"] + out["partly"] + out["moved"] + out["base_only"]:
+        i = by_key.get(g["key"])
+        if i:
+            g["summary"], g["status"], g["packages"] = i.get("summary"), i.get("status"), i.get("packages") or []
+    codetrace.attach_lines(out["not_moved"] + out["partly"] + out["moved"] + out["base_only"])
+    return jsonify(out)
+
+
+@app.post("/api/code/suggest/dismiss")
+def code_suggest_dismiss():
+    """Drop the AI's guess of the issue of a keyless commit."""
+    d = body()
+    codetrace.dismiss_suggestion(str(d.get("repo") or ""), d.get("sha"))
+    return jsonify(ok=True)
+
+
+@app.put("/api/code/lines")
+def code_lines():
+    """One-line summaries per issue, written by the analyst (the AI writes them through the bridge)."""
+    return jsonify(codetrace.save_lines((body() or {}).get("items"), by="analyst"))
+
+
+@app.post("/api/code/link")
+def code_link():
+    """Tie a commit without an issue key to an issue (kept in Radar only)."""
+    d = body()
+    return jsonify(link=codetrace.link_commit(str(d.get("repo") or ""), d.get("sha"), check_key(str(d.get("key") or ""))))
+
+
+@app.post("/api/code/unlink")
+def code_unlink():
+    d = body()
+    codetrace.unlink_commit(str(d.get("repo") or ""), str(d.get("sha") or ""), check_key(str(d.get("key") or "")))
+    return jsonify(ok=True)
+
+
+@app.put("/api/code/package/<int:pid>/<key>")
+def code_check_save(pid, key):
+    d = body()
+    check = codetrace.save_check(pid, check_key(key), verdict=d.get("verdict"), note=d.get("note"))
+    return jsonify(check=check)
+
+
+@app.delete("/api/code/package/<int:pid>/<key>")
+def code_check_delete(pid, key):
+    codetrace.delete_check(pid, check_key(key))
+    return jsonify(ok=True)
+
+
+@app.post("/api/code/fetch")
+def code_fetch():
+    """`git fetch origin` in the configured repos (only when the analyst asks; runs in the background)."""
+    started = codetrace.fetch_all()
+    return jsonify(started=started, fetch=codetrace.fetch_state())
+
+
+@app.get("/api/code/fetch")
+def code_fetch_state():
+    return jsonify(fetch=codetrace.fetch_state())
+
+
 @app.get("/report/package/<int:pid>")
 def package_report(pid):
     page = report.package_html(pid, include_notes=request.args.get("notes") == "1")
     if page is None:
         abort(404)
     return Response(page, mimetype="text/html")
+
+
+@app.get("/export/package/<int:pid>.pdf")
+def package_pdf(pid):
+    """The package report as a PDF file (Edge prints the HTML report headless; ?notes=1 includes your notes)."""
+    data = report.package_pdf(pid, include_notes=request.args.get("notes") == "1")
+    if data is None:
+        abort(404)
+    name = f"radar-package-{pid}{'-notes' if request.args.get('notes') == '1' else ''}.pdf"
+    return Response(data, mimetype="application/pdf",
+                    headers={"Content-Disposition": f"attachment; filename={name}"})
 
 
 @app.get("/export/package/<int:pid>.csv")
@@ -885,6 +1034,9 @@ def tasks_get(tid):
     t = tasks.get_task(tid)
     if not t:
         abort(404)
+    key = t.get("issue_key")  # a card linked to an issue shows that issue's test cases (0.52.0)
+    t["tests"] = store.tests_for([key]).get(key, []) if key else []
+    t["followups"] = followups.for_key(key) if key else []
     return jsonify(task=t)
 
 
@@ -1147,14 +1299,177 @@ def start_pomodoro_watch():
     return stop
 
 
+# ---------------------------------------------------------------- reminders
+
+def _reminder(rid):
+    r = reminders.get(rid)
+    if not r:
+        abort(404)
+    return r
+
+
+@app.get("/api/reminders")
+def reminders_list():
+    return jsonify(reminders=reminders.list_reminders(), **reminders.counts())
+
+
+@app.post("/api/reminders")
+def reminders_create():
+    d = body()
+    r = reminders.create(d.get("title"), d.get("remind_at"), task_id=d.get("task_id"), issue_key=d.get("issue_key"),
+                         note=d.get("note"), rule=d.get("recur"))
+    return jsonify(reminder=r, **reminders.counts())
+
+
+@app.patch("/api/reminders/<int:rid>")
+def reminders_update(rid):
+    _reminder(rid)
+    d = body()
+    r = reminders.update(rid, **{k: d[k] for k in ("title", "note", "remind_at", "recur") if k in d})
+    return jsonify(reminder=r, **reminders.counts())
+
+
+@app.post("/api/reminders/<int:rid>/<action>")
+def reminders_action(rid, action):
+    _reminder(rid)
+    if action == "done":
+        r = reminders.done(rid)
+    elif action == "snooze":
+        r = reminders.snooze(rid, body().get("minutes", 10))
+    else:
+        abort(404)
+    return jsonify(reminder=r, **reminders.counts())
+
+
+@app.delete("/api/reminders/<int:rid>")
+def reminders_delete(rid):
+    reminders.delete(rid)
+    return jsonify(ok=True, **reminders.counts())
+
+
+# ---------------------------------------------------------------- follow-ups (what the analyst waits on from others)
+
+def _fu_counts():
+    """Totals for the menu badge + open follow-ups per issue key (package page, lists)."""
+    return {**followups.counts(), "by_key": followups.open_ids_by_key()}
+
+
+def _fu_reply(f=None):
+    return jsonify(followup=f, counts=_fu_counts(), people=followups.people(), systems=followups.systems(),
+                   groups=followups.groups())
+
+
+@app.get("/api/followups")
+def followups_list():
+    a = request.args
+    return jsonify(followups=followups.list_followups(a.get("status") or "active", key=a.get("key") or None,
+                                                      person=a.get("person") or None),
+                   counts=_fu_counts(), people=followups.people(), systems=followups.systems(),
+                   groups=followups.groups())
+
+
+@app.post("/api/followups/rename-group")
+def followups_rename_group():
+    d = body()
+    n = followups.rename_group(d.get("old"), d.get("new"))
+    return jsonify(changed=n, groups=followups.groups())
+
+
+@app.post("/api/followups")
+def followups_create():
+    return _fu_reply(followups.create(body()))
+
+
+@app.patch("/api/followups/<int:fid>")
+def followups_update(fid):
+    return _fu_reply(followups.update(fid, body()))
+
+
+@app.post("/api/followups/<int:fid>/<action>")
+def followups_act(fid, action):
+    return _fu_reply(followups.act(fid, action))
+
+
+@app.delete("/api/followups/<int:fid>")
+def followups_delete(fid):
+    followups.delete(fid)
+    return _fu_reply()
+
+
+@app.post("/api/followups/order")
+def followups_order():
+    followups.reorder([int(i) for i in body().get("ids") or []])
+    return jsonify(ok=True)
+
+
+@app.post("/api/followups/message")
+def followups_message():
+    d = body()
+    text, n = followups.message(d.get("person") or None, d.get("ids"), d.get("source") or None)
+    return jsonify(text=text, count=n)
+
+
+def _toast_text(due):
+    if len(due) == 1:
+        r = due[0]
+        return r["title"], (r["note"] or "").strip() or f"Reminder · {r['remind_at'][11:16]}"
+    return f"{len(due)} reminders", " · ".join(r["title"] for r in due[:3]) + (" …" if len(due) > 3 else "")
+
+
+def reminder_watch(win_state, stop, every=15):
+    """Every few seconds: reminders whose time has come go off (Windows notification + the page is told)."""
+    lg = logging.getLogger("reminders")
+    while not stop.wait(every):
+        try:
+            due = reminders.fire_due()
+            if not due:
+                continue
+            lg.info("reminders due: %s", [r["id"] for r in due])
+            notify.toast(*_toast_text(due), attribution=APP_NAME)
+            win = win_state.get("window")
+            if win:
+                win.evaluate_js("window.pfReminders && window.pfReminders()")
+        except Exception:
+            lg.warning("watch failed", exc_info=True)
+            stop.wait(60)
+
+
+def start_reminder_watch():
+    stop = threading.Event()
+    threading.Thread(target=reminder_watch, args=(state, stop), daemon=True, name="reminders").start()
+    return stop
+
+
 # ---------------------------------------------------------------- calendars (read-only ICS feeds)
 
 @app.get("/api/calendar/events")
 def calendar_events():
-    """Events between ?from= and ?to= (UTC ISO); also starts a fetch of feeds older than 15 minutes."""
-    started = calendars.refresh(force=request.args.get("refresh") == "1")
-    return jsonify(events=calendars.events(request.args.get("from"), request.args.get("to")),
-                   fetching=started or calendars.status()["running"], **calendars.status())
+    """Events between ?from= and ?to= (UTC ISO); also starts a fetch of feeds older than 15 minutes, unless
+    ?cached=1 (the meeting-ended reminder reads only what is already here: the feeds are fetched only for the screen)."""
+    started = False if request.args.get("cached") == "1" else calendars.refresh(force=request.args.get("refresh") == "1")
+    evs = calendars.events(request.args.get("from"), request.args.get("to"))
+    pages = notes.meeting_pages([notes.event_key(e["cal_id"], e["uid"], e["start"]) for e in evs])
+    for e in evs:
+        e["note_page"] = pages.get(notes.event_key(e["cal_id"], e["uid"], e["start"]))
+    return jsonify(events=evs, fetching=started or calendars.status()["running"], **calendars.status())
+
+
+def _key_prefixes():
+    cfg = config.load()
+    pre = {"DEMO", "APP"} | {str(r.get("prefix") or "").upper() for r in cfg.get("task_project_rules") or []}
+    pre |= {str(b.get("project") or "").upper() for b in cfg.get("boards") or []}
+    return {p for p in pre if p}
+
+
+@app.post("/api/meetings/note")
+def meeting_note():
+    """Open (or make) the note page of a calendar meeting."""
+    d = body()
+    ev = calendars.event(str(d.get("cal_id") or ""), str(d.get("uid") or ""), str(d.get("start") or ""))
+    if not ev:
+        raise BadRequest("This meeting is no longer in the calendar. Refresh the calendar and try again.")
+    pid, created = notes.meeting_note(ev, _key_prefixes())
+    return jsonify(page_id=pid, created=created)
 
 
 @app.get("/api/calendar/status")

@@ -4,7 +4,11 @@
 .tk-search { width: 260px; }
 
 /* board */
-.kb { flex: 1; min-height: 0; display: flex; gap: 12px; align-items: flex-start; overflow-x: auto; overflow-y: hidden; padding-bottom: 14px; }
+.kb { flex: 1; min-height: 0; display: flex; gap: 12px; align-items: flex-start; overflow-x: auto; overflow-y: hidden; padding-bottom: 14px;
+  /* opaque scroller + hint: with GPU off, a transparent scroller is repainted in strips on every scroll step and
+     at fractional scale (UI zoom / Windows DPI) the strips meet half a pixel off (shifted circles, torn borders).
+     An opaque background lets Chromium scroll the already-painted layer instead. Same colour as the page. */
+  background: var(--bg); will-change: scroll-position; }
 .kcol { width: 296px; flex: none; display: flex; flex-direction: column; max-height: 100%; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); }
 .kcol-h { display: flex; align-items: center; gap: 7px; padding: 9px 8px 7px 12px; font-size: 13px; user-select: none; }
 .kcol-h .kname { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; cursor: default; }
@@ -28,7 +32,8 @@
 .kcard.flash { animation: kflash 1.2s ease; }
 @keyframes kflash { 0%, 60% { box-shadow: 0 0 0 3px var(--warn); } 100% { box-shadow: none; } }
 .kc-top { display: flex; gap: 8px; align-items: flex-start; }
-.kcb { width: 15px; height: 15px; margin: 2px 0 0; flex: none; accent-color: var(--ok); cursor: pointer; }
+/* padding 0: the global input rule (padding 7px 10px, border-box) widened the box to 22x18, an oval circle */
+.kcb { width: 15px; height: 15px; margin: 2px 0 0; padding: 0; flex: none; accent-color: var(--ok); cursor: pointer; }
 .kc-title { font-size: 13px; font-weight: 550; line-height: 1.4; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .kcard.done .kc-title { text-decoration: line-through; color: var(--muted); }
 .kc-tt { min-width: 0; flex: 1; }
@@ -221,3 +226,10 @@ button.tl-gh svg { width: 14px; height: 14px; color: var(--muted); }
 .tk-today .tt-goal.ok span { background: var(--accent); }
 .tt-streak svg { color: var(--warn); }
 .sm-done { display: block; font-style: normal; font-size: 10.5px; color: var(--ok); font-weight: 650; }
+/* test cases of the linked issue (0.52.0) */
+.td-test { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+.td-test:last-child { border-bottom: 0; }
+.td-test .td-tn { width: 18px; text-align: right; }
+.td-test .td-tres { padding: 2px 4px; font-size: 12px; width: 92px; }
+.td-test .td-tt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-test .icon-btn { width: 24px; height: 24px; }

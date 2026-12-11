@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS issue_changes (
     old TEXT DEFAULT '', new TEXT DEFAULT '', sub_key TEXT DEFAULT '', sub_type TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_changes_at ON issue_changes(at);
+CREATE INDEX IF NOT EXISTS ix_changes_issue ON issue_changes(issue_key);
 CREATE INDEX IF NOT EXISTS ix_comments_issue ON comments(issue_key);
 CREATE INDEX IF NOT EXISTS ix_attach_issue ON attachments(issue_key);
 CREATE INDEX IF NOT EXISTS ix_notes_issue ON notes(issue_key);
@@ -109,6 +111,9 @@ TEST_RESULTS = ("todo", "pass", "fail", "blocked")
 ENVS = ("DEV", "TEST", "PREPROD", "PROD")
 # where a package stands on its way to production (the analyst sets it; Jira knows nothing about packages)
 PKG_STAGES = ("planning", "test", "preprod", "deploying", "live", "rolled_back")
+# release = a release package (stage, checklist, dependency report); list = a light tracking list (e.g. the work
+# you took on lately): the same issues table, effort and tests, plus the day each issue was added
+PKG_KINDS = ("release", "list")
 RELEASE_TEXT = ("conf", "db_script", "rollback", "impact")
 CHECK_STATES = ("open", "done", "na")
 # built-in hand-ticked rows every package gets (the automatic rows are computed, see checklist())
@@ -155,6 +160,12 @@ def _open():
                 tasks.init(con)
                 from . import calendars  # events of the followed ICS calendars (a cache, refetched)
                 calendars.init(con)
+                from . import reminders  # "remind me at ..." (optionally on a task card or an issue)
+                reminders.init(con)
+                from . import followups  # what the analyst waits on from others (0.54.0)
+                followups.init(con)
+                from . import codetrace  # code check notes per package issue (0.60.0)
+                codetrace.init(con)
                 con.commit()
                 con.close()
                 _ready.add(path)
@@ -178,6 +189,8 @@ def _migrate(con):
         con.execute("ALTER TABLE packages ADD COLUMN stage_updated TEXT DEFAULT ''")
     if "project_id" not in pcols:  # 0.37.0: a package may belong to one of the analyst's projects (Tasks)
         con.execute("ALTER TABLE packages ADD COLUMN project_id INTEGER")
+    if "kind" not in pcols:  # 0.47.0: tracking lists next to release packages
+        con.execute("ALTER TABLE packages ADD COLUMN kind TEXT DEFAULT 'release'")
     _add_default_checks(con)
     if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_info'").fetchone():
         _move_release_to_packages(con)
@@ -359,6 +372,43 @@ def list_changes(days=14):
         for r in rows:
             r["packages"] = pk.get(r["issue_key"], [])
         return rows
+
+
+# ---------------------------------------------------------------- writes from outside the app
+# The MCP agent bridge (python -m preflight.mcp) is a separate process; after each write it stamps the touched
+# areas in a tiny file next to the database, and the open window polls it (one stat every few seconds).
+EXTERNAL_AREAS = ("notes", "tasks", "issues", "followups")
+
+
+def _external_file():
+    return os.path.join(os.path.dirname(DB_FILE), "external-changes.json")
+
+
+def external_changes():
+    """{area: stamp} of the last outside write per area ({} when there was none)."""
+    try:
+        with open(_external_file(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {a: data[a] for a in EXTERNAL_AREAS if isinstance(data.get(a), int)}
+
+
+def mark_external(areas):
+    areas = [a for a in areas if a in EXTERNAL_AREAS]
+    if not areas:
+        return
+    data = external_changes()
+    stamp = time.time_ns()
+    for a in areas:
+        data[a] = max(stamp, data.get(a, 0) + 1)
+    path = _external_file()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
 
 
 def changes_since(stamp):
@@ -559,8 +609,14 @@ def list_packages():
         pkgs = _rows(con.execute("SELECT p.*, pr.name AS project_name, pr.color AS project_color FROM packages p "
                                  "LEFT JOIN projects pr ON pr.id = p.project_id "
                                  "ORDER BY p.status, COALESCE(NULLIF(p.target_date,''),'9999'), p.id DESC"))
+        added = {}
+        for pid, key, stamp in con.execute("SELECT i.package_id, i.issue_key, i.added FROM package_items i "
+                                           "JOIN packages p ON p.id = i.package_id WHERE p.kind='list'"):
+            added.setdefault(pid, {})[key] = stamp
         for p in pkgs:
             p.update(package_stats(con, p["id"]))
+            if p.get("kind") == "list":  # tracking lists show when each issue was added
+                p["added"] = added.get(p["id"], {})
         return pkgs
 
 
@@ -595,7 +651,9 @@ def get_package(pid):
             return None
         p = dict(row)
         p.update(package_stats(con, pid))
-        p["keys"] = [r[0] for r in con.execute("SELECT issue_key FROM package_items WHERE package_id=? ORDER BY added", (pid,))]
+        rows = con.execute("SELECT issue_key, added FROM package_items WHERE package_id=? ORDER BY added", (pid,)).fetchall()
+        p["keys"] = [r[0] for r in rows]
+        p["added"] = {r[0]: r[1] for r in rows}
         p["release"] = _release_row(con, pid)
         return p
 
@@ -613,25 +671,30 @@ def _project_id(con, value):
     return value
 
 
-def create_package(name, description="", target_date="", stage="planning", project_id=None):
+def create_package(name, description="", target_date="", stage="planning", project_id=None, kind="release"):
     name = (name or "").strip()
     if not name:
         raise ValueError("Package name cannot be empty.")
+    kind = kind or "release"
+    if kind not in PKG_KINDS:
+        raise ValueError("Invalid package kind.")
     stage = stage or "planning"
     if stage not in PKG_STAGES:
         raise ValueError("Invalid package stage.")
     with connect() as con:
         stamp = now()
-        pid = con.execute("INSERT INTO packages (name, description, target_date, created, stage, stage_updated, project_id) "
-                          "VALUES (?,?,?,?,?,?,?)", (name, description or "", target_date or "", stamp, stage, stamp,
-                                                     _project_id(con, project_id))).lastrowid
+        pid = con.execute("INSERT INTO packages (name, description, target_date, created, stage, stage_updated, project_id, kind) "
+                          "VALUES (?,?,?,?,?,?,?,?)", (name, description or "", target_date or "", stamp, stage, stamp,
+                                                       _project_id(con, project_id), kind)).lastrowid
         _add_default_checks(con, pid)
         return pid
 
 
 def update_package(pid, **fields):
     allowed = {k: v for k, v in fields.items()
-               if k in ("name", "description", "target_date", "status", "stage") and v is not None}
+               if k in ("name", "description", "target_date", "status", "stage", "kind") and v is not None}
+    if "kind" in allowed and allowed["kind"] not in PKG_KINDS:
+        raise ValueError("Invalid package kind.")
     if "name" in allowed and not str(allowed["name"]).strip():
         raise ValueError("Package name cannot be empty.")
     if "status" in allowed and allowed["status"] not in ("open", "closed"):
@@ -654,6 +717,8 @@ def delete_package(pid):
         con.execute("DELETE FROM package_items WHERE package_id=?", (pid,))
         con.execute("DELETE FROM package_release WHERE package_id=?", (pid,))
         con.execute("DELETE FROM package_checks WHERE package_id=?", (pid,))
+        con.execute("DELETE FROM code_checks WHERE package_id=?", (pid,))
+        con.execute("DELETE FROM code_targets WHERE package_id=?", (pid,))
         con.execute("DELETE FROM packages WHERE id=?", (pid,))
 
 
@@ -931,6 +996,17 @@ def notes_for(keys):
         for r in con.execute(f"SELECT * FROM notes WHERE issue_key IN ({marks}) ORDER BY created DESC, id DESC", list(keys)):
             out.setdefault(r["issue_key"], []).append(dict(r))
         return out
+
+
+def effort_notes_for(keys):
+    """{key: effort note} for the issues that have one (the issue list leaves the note out to stay small)."""
+    if not keys:
+        return {}
+    with connect() as con:
+        marks = ",".join("?" * len(keys))
+        return {r["issue_key"]: r["note"] for r in con.execute(
+            f"SELECT issue_key, note FROM effort WHERE issue_key IN ({marks}) AND TRIM(COALESCE(note, '')) != ''",
+            list(keys))}
 
 
 # ---------------------------------------------------------------- comments / attachments (cache)

@@ -2,6 +2,11 @@
 import csv
 import html
 import io
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
 from datetime import datetime
 
 from . import config, local_items, store
@@ -101,7 +106,50 @@ def _deps_word(s):
 
 def _issues_of(pkg):
     by_key = {i["key"]: i for i in store.list_issues()}
-    return [by_key.get(k) or {"key": k, "summary": "", "effort": {"state": "unknown"}, "tests": {}} for k in pkg["keys"]]
+    keys = pkg["keys"]
+    if pkg.get("kind") == "list":  # tracking list: the latest added first
+        added = pkg.get("added") or {}
+        keys = sorted(keys, key=lambda k: added.get(k) or "", reverse=True)
+    return [by_key.get(k) or {"key": k, "summary": "", "effort": {"state": "unknown"}, "tests": {}} for k in keys]
+
+
+def _added(pkg, key):
+    v = (pkg.get("added") or {}).get(key) or ""
+    try:
+        return datetime.strptime(v[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+    except ValueError:
+        return ""
+
+
+def _release_cards(pkg, deps_word, deps_ok):
+    c = pkg["checklist"]
+    return (f"<div class='card'><span class='muted'>Release checklist</span><b>{'Ready' if c['ready'] else str(c['open']) + ' open'}</b>"
+            f"<span class='muted'>{c['total'] - c['open']} / {c['total']} done or not needed</span></div>"
+            f"<div class='card'><span class='muted'>Dependency info</span><b>{deps_word}</b>"
+            f"<span class='muted'>{deps_ok} / 3 parts settled</span></div>")
+
+
+VERDICT_TR = {"present": "In code", "partial": "Partly", "missing": "Not in code", "unknown": "Not checked"}
+VERDICT_CLS = {"present": "pass", "partial": "partial", "missing": "fail", "unknown": "unknown"}
+
+
+def _code_html(base, issues, checks):
+    """Code check notes (0.60.0): verdict, branches the code trace showed at check time, the compact note."""
+    out = []
+    for i in issues:
+        c = checks.get(i["key"])
+        if not c:
+            continue
+        seen = ", ".join(f"{_e(b)} ({n})" for b, n in sorted((c.get("branches") or {}).items())) or "no commits found"
+        who = "AI agent" if c.get("by") == "agent" else "analyst"
+        out.append(
+            "<div class='code'>"
+            f"<div class='codeh'>{_key_html(base, i['key'])} <span>{_e(i.get('summary'))}</span> "
+            f"<span class='res {VERDICT_CLS.get(c['verdict'], 'unknown')}'>{VERDICT_TR.get(c['verdict'], c['verdict'])}</span></div>"
+            f"<div class='muted small'>Branches: {seen} · checked {_e((c.get('checked') or '')[:16])} by {who}</div>"
+            + (f"<div class='pre codenote'>{_e(c['note'])}</div>" if (c.get("note") or "").strip() else "")
+            + "</div>")
+    return "".join(out)
 
 
 def package_html(pid, include_notes=False):
@@ -112,10 +160,14 @@ def package_html(pid, include_notes=False):
     issues = _issues_of(pkg)
     tests = store.tests_for(pkg["keys"])
     notes = store.notes_for(pkg["keys"]) if include_notes else {}
+    effort_notes = store.effort_notes_for(pkg["keys"]) if include_notes else {}  # private like the issue notes
     deps_word, deps_ok = _deps_word(pkg["deps"])
+    from .codetrace import checks_for_package
+    code = _code_html(base, issues, checks_for_package(pid))
     t = pkg["tests"]
     total_tests = sum(t.values())
     eff = pkg["effort"]
+    is_list = pkg.get("kind") == "list"
 
     rows = []
     for i in issues:
@@ -127,10 +179,15 @@ def package_html(pid, include_notes=False):
             f"<td class='k'>{_key_html(base, i['key'])}</td>"
             f"<td>{_e(i.get('summary'))}</td><td>{_e(i.get('type'))}</td><td>{_e(i.get('status'))}</td>"
             f"<td>{_e(i.get('assignee'))}</td>"
-            f"<td><span class='eff {e.get('state', 'unknown')}'>{EFFORT_TR.get(e.get('state', 'unknown'))}</span>"
-            f"{(' ' + _days(e.get('days')) + ' md') if e.get('days') else ''}</td>"
+            + ("<td class='effw'>" if i["key"] in effort_notes else "<td>")
+            + f"<span class='eff {e.get('state', 'unknown')}'>{EFFORT_TR.get(e.get('state', 'unknown'))}</span>"
+            f"{(' ' + _days(e.get('days')) + ' md') if e.get('days') else ''}"
+            + (f"<div class='effx doc'>{_e(e['doc'])}</div>" if (e.get('doc') or '').strip() else "")
+            + (f"<div class='effx'>{_e(effort_notes[i['key']])}</div>" if i["key"] in effort_notes else "")
+            + "</td>"
             f"<td>{_e(tsum) or '<span class=muted>None</span>'}</td>"
-            "</tr>")
+            + (f"<td>{_added(pkg, i['key'])}</td>" if is_list else "")
+            + "</tr>")
 
     details = []
     for i in issues:
@@ -170,29 +227,29 @@ th{{background:#f4f5f8;font-weight:600}} td.k{{white-space:nowrap;font-weight:60
 .given,.pass{{background:#e3f4ea;color:#138a4b}} .missing,.fail{{background:#fbe5e5;color:#c62828}}
 .partial,.blocked{{background:#fdf0d9;color:#9a5c00}} .na,.unknown,.todo{{background:#eceef3;color:#3b4254}}
 ul.notes{{margin:6px 0 0;padding-left:18px}}
+.effx{{font-size:12px;margin-top:4px;white-space:pre-wrap;word-break:break-word;color:#3b4254}} .effx.doc{{color:#6b7386}} td.effw{{min-width:200px}}
 h4{{font-size:12px;margin:12px 0 4px;color:#3b4254;text-transform:uppercase;letter-spacing:.03em}}
 pre.sql{{font:12px/1.45 Consolas,"Cascadia Mono",monospace;background:#f4f5f8;border:1px solid #e3e6ed;border-radius:8px;padding:8px 10px;white-space:pre-wrap;word-break:break-word;margin:0}}
 .box{{border:1px solid #e3e6ed;border-radius:8px;padding:8px 10px}} .pre{{white-space:pre-wrap}}
 .stage{{display:inline-block;padding:1px 10px;border-radius:10px;background:#e8eefc;color:#1d4ed8;font-weight:600}}
+.code{{border:1px solid #e3e6ed;border-radius:8px;padding:8px 10px;margin:0 0 8px;break-inside:avoid}}
+.codeh{{font-weight:600}} .codeh span{{font-weight:400}} .small{{font-size:12px}} .codenote{{margin-top:6px}}
 .stage.live{{background:#e3f4ea;color:#138a4b}} .stage.rolled_back{{background:#fbe5e5;color:#c62828}} .stage.deploying{{background:#fdf0d9;color:#9a5c00}}
 @media print{{body{{margin:0}} a{{color:inherit}}}}
 </style></head><body>
 <h1>{_e(pkg['name'])}</h1>
-<div class="muted">{('Project: ' + _e(pkg['project_name']) + ' · ') if pkg.get('project_name') else ''}<span class="stage {_e(pkg.get('stage') or '')}">{_e(STAGE_TR.get(pkg.get('stage') or '', pkg.get('stage')))}</span> · {_e(pkg.get('description'))}{' · ' if pkg.get('description') else ''}Target date: {_e(pkg.get('target_date') or '—')} · Report: {stamp}</div>
+<div class="muted">{('Project: ' + _e(pkg['project_name']) + ' · ') if pkg.get('project_name') else ''}{'Tracking list' if is_list else '<span class="stage ' + _e(pkg.get('stage') or '') + '">' + _e(STAGE_TR.get(pkg.get('stage') or '', pkg.get('stage'))) + '</span>'} · {_e(pkg.get('description'))}{' · ' if pkg.get('description') else ''}Target date: {_e(pkg.get('target_date') or '—')} · Report: {stamp}</div>
 <div class="cards">
 <div class="card"><span class="muted">Issues</span><b>{pkg['items']}</b><span class="muted">{pkg['done']} done in Jira</span></div>
 <div class="card"><span class="muted">Effort</span><b>{_days(pkg['days']) or 0} md</b><span class="muted">{eff['given']} given · {eff['missing']} not given · {eff['partial']} partial</span></div>
 <div class="card"><span class="muted">Test cases</span><b>{total_tests}</b><span class="muted">{t['pass']} passed · {t['fail']} failed · {t['blocked']} blocked · {t['todo']} not run</span></div>
-<div class="card"><span class="muted">Release checklist</span><b>{'Ready' if pkg['checklist']['ready'] else str(pkg['checklist']['open']) + ' open'}</b><span class="muted">{pkg['checklist']['total'] - pkg['checklist']['open']} / {pkg['checklist']['total']} done or not needed</span></div>
-<div class="card"><span class="muted">Dependency info</span><b>{deps_word}</b><span class="muted">{deps_ok} / 3 parts settled</span></div>
+{'' if is_list else _release_cards(pkg, deps_word, deps_ok)}
 </div>
 <h2>Issues</h2>
-<table><tr><th>Key</th><th>Summary</th><th>Type</th><th>Jira status</th><th>Assignee</th><th>Effort</th><th>Tests</th></tr>
-{''.join(rows) or '<tr><td colspan=7 class=muted>No issues in the package.</td></tr>'}</table>
-<h2>Release checklist</h2>
-{_checklist_html(pkg['checklist'])}
-<h2>Dependency report</h2>
-{_dependency_html(pkg['release'])}
+<table><tr><th>Key</th><th>Summary</th><th>Type</th><th>Jira status</th><th>Assignee</th><th>Effort</th><th>Tests</th>{'<th>Added</th>' if is_list else ''}</tr>
+{''.join(rows) or '<tr><td colspan=8 class=muted>No issues in the package.</td></tr>'}</table>
+{'' if is_list else '<h2>Release checklist</h2>' + _checklist_html(pkg['checklist']) + '<h2>Dependency report</h2>' + _dependency_html(pkg['release'])}
+{'<h2>Code check</h2>' + code if code else ''}
 {'<h2>Test case details' + (' and notes' if include_notes else '') + '</h2>' + ''.join(details) if details else ''}
 </body></html>"""
 
@@ -230,8 +287,10 @@ def package_csv(pid):
         return None
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
+    is_list = pkg.get("kind") == "list"
     w.writerow(["Key", "Summary", "Type", "Jira status", "Assignee", "Sprint", "Effort status", "Effort (man-days)",
-                "Effort document", "Tests passed", "Tests failed", "Tests blocked", "Tests not run", "Package stage"])
+                "Effort document", "Tests passed", "Tests failed", "Tests blocked", "Tests not run",
+                "Added to list" if is_list else "Package stage"])
     stage = STAGE_TR.get(pkg.get("stage") or "", pkg.get("stage"))
 
     def cut(v):
@@ -246,7 +305,9 @@ def package_csv(pid):
         w.writerow([i["key"], cut(i.get("summary", "")), i.get("type", ""), i.get("status", ""), i.get("assignee", ""),
                     i.get("sprint", ""), EFFORT_TR.get(e.get("state", "unknown")), _days(e.get("days")).replace(".", ","),
                     cut(e.get("doc", "")), ts.get("pass", 0), ts.get("fail", 0), ts.get("blocked", 0), ts.get("todo", 0),
-                    stage])
+                    _added(pkg, i["key"]) if is_list else stage])
+    if is_list:  # a tracking list has no dependency report
+        return "\ufeff" + buf.getvalue()
     # the package's dependency report (one block per package) below the issues
     r = pkg["release"]
     conf, conf_flag = _dep_text(r, "conf")
@@ -259,3 +320,46 @@ def package_csv(pid):
     w.writerow(["Rollback script", rb_state, cut(r.get("rollback")) if rb_state == "Given" else ""])
     w.writerow(["Impact analysis", "Given" if impact else impact_flag, cut(impact)])
     return "﻿" + buf.getvalue()  # BOM so Excel reads Turkish characters
+
+
+# ---------------------------------------------------------------- PDF (the same report, printed by Edge)
+
+def _edge_path():
+    """Edge is on every Windows PC (WebView2 needs it); no PDF library is added for this."""
+    for path in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+                 os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+                 os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe")):
+        if os.path.exists(path):
+            return path
+    return shutil.which("msedge")
+
+
+def package_pdf(pid, include_notes=False, timeout=90):
+    """The package report as PDF bytes (None: no such package). Edge prints the HTML report headless, without
+    page header / footer, into a temporary folder that is removed afterwards. Raises ValueError when it cannot."""
+    page = package_html(pid, include_notes=include_notes)
+    if page is None:
+        return None
+    edge = _edge_path()
+    if not edge:
+        raise ValueError("Microsoft Edge was not found. Open the Report and use Print > Save as PDF instead.")
+    tmp = tempfile.mkdtemp(prefix="radar-pdf-")
+    try:
+        src = os.path.join(tmp, "report.html")
+        out = os.path.join(tmp, "report.pdf")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(page)
+        cmd = [edge, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+               "--disable-extensions", "--no-pdf-header-footer", f"--user-data-dir={os.path.join(tmp, 'profile')}",
+               f"--print-to-pdf={out}", pathlib.Path(src).as_uri()]
+        try:
+            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=timeout, creationflags=0x08000000 if os.name == "nt" else 0)  # no console window
+        except subprocess.TimeoutExpired:
+            raise ValueError("Creating the PDF took too long. Open the Report and use Print > Save as PDF instead.")
+        if not os.path.exists(out) or os.path.getsize(out) == 0:
+            raise ValueError("The PDF could not be created. Open the Report and use Print > Save as PDF instead.")
+        with open(out, "rb") as f:
+            return f.read()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

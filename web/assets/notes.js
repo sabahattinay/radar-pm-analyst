@@ -61,28 +61,37 @@
           <div class="input-icon nb-search">${icon("search")}<input id="nSearch" placeholder="Search in notes…" autocomplete="off"></div>
           <div id="nbList" class="nb-list"></div>
         </aside>
-        <section class="ed-col" id="edCol">
+        <section class="ed-col no-page" id="edCol">
           <div class="ed-strip" id="edStrip"></div>
           <div class="ed-bar">
             <button class="icon-btn" id="treeShow" title="Show pages (Ctrl+\\)">${icon("sidebar")}</button>
             <span id="edPath" class="muted small ed-path"></span><span class="grow"></span>
             <span id="edSaved" class="muted small"></span>
+            <button class="icon-btn" id="edHome" title="Notes home (pinned, recent, templates)">${icon("note")}</button>
+            <button class="icon-btn" id="edOutlineBtn" title="Outline of the page's headings">${icon("list")}</button>
+            <button class="btn small-btn" id="edTasks" title="Send the open checklist items of this page to Tasks (one task each, linked to this page)">${icon("board")}Tasks</button>
             <button class="icon-btn" id="edPin" title="Pin to the top of the tree">${icon("pin")}</button>
             <button class="icon-btn" id="edTop" title="Keep this window on top">${icon("monitor")}</button>
             <button class="icon-btn" id="edPop" title="Open in a new window (stays open next to the other screens)">${icon("external")}</button>
             <div class="wseg" id="edWidth" title="Page width">${WIDTHS.map(([k, l]) => `<button data-w="${k}">${l}</button>`).join("")}</div>
             <button class="icon-btn" id="edFocus" title="Focus mode (Esc leaves)">${icon("focus")}</button>
           </div>
-          <div class="ed-empty" id="edEmpty">Select a page or start with <b>+</b> (new page).</div>
+          <div class="ed-empty" id="edEmpty"></div>
           <div class="ed hidden" id="edBox">
             <div class="ed-page" id="edPage">
               <div class="ed-titlerow"><button class="pg-icon" id="edIcon" title="Page icon"></button><input id="edTitle" class="ed-title" placeholder="Untitled" autocomplete="off"></div>
+              <div id="edMeta" class="ed-meta"></div>
               <div id="edKeys" class="ed-keys hidden"></div>
-              <div id="ed" class="ed-body" contenteditable="true" spellcheck="false" data-ph="Write here. Type / for headings, lists, checklists and tables."></div>
+              <div id="ed" class="ed-body" contenteditable="true" spellcheck="false" data-ph="Write here. Type / for blocks, # for a heading, - for a list, [] for a checklist, [[ for a page link."></div>
+              <div id="edBack" class="ed-back hidden"></div>
             </div>
+            <nav class="ed-outline hidden" id="edOutline"></nav>
           </div>
         </section>
       </div>
+      <div class="blk-handle hidden" id="blkHandle" draggable="true" title="Drag to move · click for options">⋮⋮</div>
+      <button class="pre-copy hidden" id="preCopy" title="Copy the block">Copy</button>
+      <div class="blk-drop hidden" id="blkDrop"></div>
       <div class="fmt-bubble hidden" id="fmtBubble">
         ${tool("bold", "B", "Bold (Ctrl+B)", "b")}${tool("italic", "I", "Italic (Ctrl+I)", "i")}${tool("underline", "U", "Underline (Ctrl+U)", "u")}${tool("strikeThrough", "S", "Strikethrough", "s")}
         <span class="sep"></span>${tool("h2", "H", "Heading")}${tool("p", "¶", "Normal text")}${tool("link", "Link", "Insert link")}
@@ -137,7 +146,7 @@
             const pages = bySec.get(s.id) || [];
             const open = N.openSec.has(s.id);
             return `<div class="sec-item ${s.id === N.sectionId ? "active" : ""}" data-sec="${s.id}" draggable="true">${icon(open ? "chev-down" : "chev-right")}<span class="grow">${esc(s.name)}</span><span class="n">${pages.length}</span><button class="icon-btn sec-pg-add" title="New page in this section">${icon("plus")}</button></div>
-              ${open ? `<div class="pg-group">${pages.length ? pages.map(pageRow).join("") : `<div class="pg-none">No pages yet</div>`}</div>` : ""}`;
+              ${open ? `<div class="pg-group">${pages.length ? pages.map((p) => pageRow(p)).join("") : `<div class="pg-none">No pages yet</div>`}</div>` : ""}`;
           }).join("")}
         </div>`;
       }).join("") || `<div class="muted small pad">Create a notebook with the folder button above.</div>`;
@@ -368,6 +377,7 @@
       N.openSec.add(N.sectionId); saveOpen();
       paintTree();
       showPage(r.page);
+      if (tpl) $("#edTitle").value = tpl.title;  // "Bug: " keeps its space (the server trims the stored title)
       $("#edTitle").focus();
     } catch (e) { fail(e); }
   }
@@ -377,6 +387,9 @@
     await flush();
     try {
       const { page } = await api(`/api/notes/pages/${pid}`);
+      if (seq !== N.openSeq) return;
+      // a page made elsewhere (a meeting note, a task's page) may sit in a notebook the tree has not seen yet
+      if (N.tree && !N.tree.pages.some((p) => p.id === page.id)) { await loadTree(); paintTree(); }
       if (seq !== N.openSeq) return;
       const fresh = !N.openSec.has(page.section_id) || N.closedNb.has((N.tree.sections.find((s) => s.id === page.section_id) || {}).notebook_id);
       if (!N.results) N.sectionId = page.section_id;
@@ -400,6 +413,7 @@
     if (N.win) document.title = page.title || "Note";
     $("#edEmpty").classList.add("hidden");
     $("#edBox").classList.remove("hidden");
+    $("#edCol").classList.remove("no-page");
     $("#edTitle").value = page.title || "";
     const ed = $("#ed");
     ed.innerHTML = withImgKey(page.html);
@@ -410,6 +424,11 @@
     applyWidth();
     markActive();
     paintLook();
+    paintMeta();
+    paintBack(page.backlinks || []);
+    refreshPageLinks(ed);
+    paintOutline();
+    hideHandles();
     $("#edBox").scrollTop = 0;
     N.recent = [page.id, ...N.recent.filter((x) => x !== page.id)].slice(0, 8);
     store.set("notes.recent", N.recent);
@@ -418,6 +437,101 @@
     N.page = null;
     $("#edBox").classList.add("hidden");
     $("#edEmpty").classList.remove("hidden");
+    $("#edCol").classList.add("no-page");
+    hideHandles();
+    markActive();
+    paintHome();
+  }
+  const secPath = (sid) => { const s = N.tree.sections.find((x) => x.id === sid) || {}; const nb = N.tree.notebooks.find((n) => n.id === s.notebook_id) || {}; return `${nb.name || ""} › ${s.name || ""}`; };
+
+  // start page (no page open): new page from a template, pinned and recent pages, a few tips
+  function paintHome() {
+    const box = $("#edEmpty");
+    if (!box || N.win) return;
+    const byId = new Map(N.tree.pages.map((p) => [p.id, p]));
+    const pinned = N.tree.pages.filter((p) => p.pinned).sort((a, b) => String(a.title).localeCompare(String(b.title)));
+    const recent = N.recent.map((id) => byId.get(id)).filter((p) => p && !p.pinned).slice(0, 6);
+    const seen = new Set([...pinned, ...recent].map((p) => p.id));
+    const edited = N.tree.pages.filter((p) => !seen.has(p.id)).slice(0, 6);  // the tree is newest first
+    const card = (p) => `<button class="nh-card" data-p="${p.id}"><span class="nh-ico">${p.icon ? esc(p.icon) : icon("file")}</span>
+      <span class="nh-txt"><b>${esc(p.title || "(Untitled)")}</b><span>${esc(secPath(p.section_id))} · ${esc(fmtDateTime(p.updated))}</span></span></button>`;
+    const block = (title, list) => list.length ? `<div class="nh-h">${title}</div><div class="nh-grid">${list.map(card).join("")}</div>` : "";
+    const target = N.sectionId ? secPath(N.sectionId) : "";
+    box.innerHTML = `<div class="nh">
+      <h2>Notes</h2>
+      <p class="muted small">${N.tree.pages.length} page${N.tree.pages.length === 1 ? "" : "s"} in ${N.tree.notebooks.length} notebook${N.tree.notebooks.length === 1 ? "" : "s"}${target ? ` · a new page goes to <b>${esc(target)}</b>` : ""}</p>
+      <div class="nh-new">${[{ id: "", label: "Blank page", icon: "📄" }, ...TEMPLATES].map((t) => `<button class="nh-tpl" data-t="${t.id}"><span>${t.icon}</span>${esc(t.label)}</button>`).join("")}</div>
+      ${block("Pinned", pinned)}${block("Recently opened", recent)}${block("Recently edited", edited)}
+      <div class="nh-tips muted small"><b>Tips</b> · <kbd>/</kbd> blocks · <kbd>#</kbd> <kbd>-</kbd> <kbd>[]</kbd> then space: heading, list, checklist · <kbd>[[</kbd> link a page · type <kbd>DEMO-</kbd> to pick an issue · <kbd>Ctrl K</kbd> search · <kbd>Ctrl \\</kbd> hide the tree</div>
+    </div>`;
+    $$(".nh-card", box).forEach((b) => b.onclick = () => openPage(+b.dataset.p));
+    $$(".nh-tpl", box).forEach((b) => b.onclick = () => newPage(TEMPLATES.find((t) => t.id === b.dataset.t)));
+  }
+
+  // created / edited / words under the title
+  function paintMeta() {
+    const p = N.page;
+    if (!p) return;
+    const bits = [];
+    if (p.created) bits.push("Created " + fmtDateTime(p.created).slice(0, 10));
+    if (p.updated) bits.push("Edited " + fmtDateTime(p.updated));
+    if (p.words != null) bits.push(`${p.words} word${p.words === 1 ? "" : "s"}`);
+    const n = (p.backlinks || []).length;
+    if (n) bits.push(`<a href="#" id="edBackJump">Linked from ${n} page${n === 1 ? "" : "s"}</a>`);
+    $("#edMeta").innerHTML = bits.map((b) => b.startsWith("<a") ? b : esc(b)).join(" · ");
+    const j = $("#edBackJump");
+    if (j) j.onclick = (ev) => { ev.preventDefault(); $("#edBack").scrollIntoView({ behavior: "smooth", block: "center" }); };
+  }
+
+  // pages whose [[link]] points to this one, below the text
+  function paintBack(list) {
+    const box = $("#edBack");
+    if (!list.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    const byId = new Map(N.tree.pages.map((p) => [p.id, p]));
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="eb-h">${icon("back")}Linked from</div>` + list.map((b) => {
+      const tp = byId.get(b.id) || {};
+      return `<button class="eb-item" data-p="${b.id}"><span class="nh-ico">${b.icon ? esc(b.icon) : icon("file")}</span><b>${esc(b.title || "(Untitled)")}</b><span class="muted small">${esc(tp.section_id ? secPath(tp.section_id) : "")}</span></button>`;
+    }).join("");
+    $$(".eb-item", box).forEach((el) => el.onclick = () => openPage(+el.dataset.p));
+  }
+
+  // [[page]] links show the page's current title; a deleted page is marked
+  function refreshPageLinks(root) {
+    const byId = new Map(N.tree.pages.map((p) => [p.id, p]));
+    $$("a.pl", root).forEach((a) => {
+      const p = byId.get(+a.dataset.page);
+      a.classList.toggle("pl-missing", !p);
+      a.title = p ? "Ctrl+click: open the page" : "This page was deleted";
+      if (p && (p.title || "(Untitled)") !== a.textContent) a.textContent = p.title || "(Untitled)";
+    });
+  }
+
+  // outline: the page's headings at the right, the one in view highlighted
+  const HEADS = "#ed h1, #ed h2, #ed h3";
+  function paintOutline() {
+    const box = $("#edOutline"), hs = $$(HEADS);
+    const on = store.get("notes.outline", true);
+    $("#edOutlineBtn").classList.toggle("on", on);
+    if (!on || hs.length < 2 || N.win) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="eo-h">On this page</div>` + hs.map((h, i) =>
+      `<a href="#" data-i="${i}" class="eo-${h.tagName.toLowerCase()}">${esc(h.textContent.trim() || "(empty heading)")}</a>`).join("");
+    $$("a", box).forEach((a) => a.onclick = (ev) => {
+      ev.preventDefault();
+      const h = $$(HEADS)[+a.dataset.i];
+      if (h) h.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+    markOutline();
+  }
+  const outlineSoon = debounce(paintOutline, 400);
+  function markOutline() {
+    const box = $("#edOutline");
+    if (box.classList.contains("hidden")) return;
+    const top = $("#edBox").getBoundingClientRect().top + 60;
+    let cur = 0;
+    $$(HEADS).forEach((h, i) => { if (h.getBoundingClientRect().top <= top) cur = i; });
+    $$("a", box).forEach((a, i) => a.classList.toggle("on", i === cur));
   }
   function paintPath() {
     if (!N.page) return;
@@ -538,6 +652,8 @@
       tell({ type: "saved", pid: page.id, title: r.page.title, updated: r.page.updated });
       if (N.page && N.page.id === page.id) {
         N.page.updated = r.page.updated;
+        N.page.words = r.page.words;
+        paintMeta();
         if (N.win) document.title = r.page.title || "Note";
         $("#edSaved").textContent = "Saved " + fmtDateTime(r.page.updated).slice(-5);
         if (JSON.stringify(r.page.keys) !== JSON.stringify(N.page.keys || [])) { N.page.keys = r.page.keys; paintKeys(r.page.keys); }
@@ -572,6 +688,10 @@
     else if (cmd === "table") insertTable();
     else if (cmd === "link") return insertLink();
     else if (cmd.startsWith("callout-")) insertCallout(cmd.slice(8));
+    else if (cmd === "jira") document.execCommand("insertText", false, mainProject() + "-");  // opens the issue list
+    else if (cmd === "page") document.execCommand("insertText", false, "[[");                 // opens the page list
+    else if (cmd === "date") document.execCommand("insertText", false, today());
+    else if (cmd === "time") document.execCommand("insertText", false, nowTime());
     else document.execCommand(cmd, false, null);
     markDirty();
   }
@@ -639,59 +759,152 @@
   }
 
   // ---------------------------------------------------------------- selection bubble and "/" menu (replace the fixed toolbar)
-  const SLASH = [  // [command, label, search words, hint]
-    ["h1", "Heading 1", "title big", "Large section title"],
-    ["h2", "Heading 2", "title", "Section title"],
-    ["h3", "Heading 3", "title small", "Small title"],
-    ["p", "Text", "normal paragraph", "Plain text"],
-    ["insertUnorderedList", "Bulleted list", "bullet ul", "• item"],
-    ["insertOrderedList", "Numbered list", "number ordered ol", "1. item"],
-    ["check", "Checklist", "todo task checkbox", "☐ item"],
-    ["blockquote", "Quote", "quote", "Indented quote"],
-    ["pre", "Code / log block", "code log pre", "Monospace, keeps spacing"],
-    ["table", "Table", "grid", "3 × 3 table"],
-    ["insertHorizontalRule", "Divider", "line hr separator", "Horizontal line"],
-    ["link", "Link", "url address", "Insert a web link"],
-    ["callout-info", "Info box", "callout note info", "Blue box for context"],
-    ["callout-warn", "Warning box", "callout warning risk", "Amber box for risks"],
-    ["callout-bad", "Error box", "callout error bug", "Red box for problems"],
-    ["callout-ok", "Success box", "callout success done", "Green box for results"],
+  const SLASH = [  // [command, label, search words, hint, icon, group]
+    ["p", "Text", "normal paragraph", "Plain text", "¶", "Text"],
+    ["h1", "Heading 1", "title big #", "Large section title", "H1", "Text"],
+    ["h2", "Heading 2", "title ##", "Section title", "H2", "Text"],
+    ["h3", "Heading 3", "title small ###", "Small title", "H3", "Text"],
+    ["insertUnorderedList", "Bulleted list", "bullet ul -", "• item  (or - then space)", "•", "Lists"],
+    ["insertOrderedList", "Numbered list", "number ordered ol", "1. item  (or 1. then space)", "1.", "Lists"],
+    ["check", "Checklist", "todo task checkbox []", "☐ item  (or [] then space)", "☐", "Lists"],
+    ["callout-info", "Info box", "callout note info", "Blue box for context", "i", "Boxes"],
+    ["callout-warn", "Warning box", "callout warning risk", "Amber box for risks", "!", "Boxes"],
+    ["callout-bad", "Error box", "callout error bug", "Red box for problems", "×", "Boxes"],
+    ["callout-ok", "Success box", "callout success done", "Green box for results", "✓", "Boxes"],
+    ["blockquote", "Quote", "quote >", "Indented quote", "❝", "Boxes"],
+    ["pre", "Code / log block", "code log pre ```", "Monospace, keeps spacing", "{}", "Boxes"],
+    ["jira", "Jira issue", "issue key demo app bug", "Pick an issue (or type DEMO-)", "◆", "Insert"],
+    ["page", "Page link", "link page wiki [[", "Link another note page (or [[)", "↗", "Insert"],
+    ["table", "Table", "grid", "3 × 3 table", "▦", "Insert"],
+    ["insertHorizontalRule", "Divider", "line hr separator ---", "Horizontal line", "—", "Insert"],
+    ["link", "Web link", "url address", "Insert a web link", "🔗", "Insert"],
+    ["date", "Today's date", "date today now", "", "📅", "Insert"],
+    ["time", "Current time", "time clock now", "", "🕒", "Insert"],
   ];
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const today = () => { const d = new Date(); return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`; };
+  const nowTime = () => { const d = new Date(); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+  // the project most issues belong to (the prefix "Jira issue" starts with)
+  function mainProject() {
+    const c = {};
+    S.issues.forEach((i) => { if (i.project) c[i.project] = (c[i.project] || 0) + 1; });
+    return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || "DEMO";
+  }
 
+  // one pop-up for three things typed in the text: "/" blocks, "PROJ-" issues, "[[" pages
   function updateSlash() {
     const sel = window.getSelection();
     const n = sel.anchorNode;
-    if (!sel.isCollapsed || !n || n.nodeType !== 3 || !$("#ed").contains(n) || n.parentElement.closest("pre")) return closeSlash();
-    const m = n.nodeValue.slice(0, sel.anchorOffset).match(/(?:^|\s)\/([a-z0-9]{0,15})$/i);
-    if (!m) return closeSlash();
-    const q = m[1].toLowerCase();
-    const items = SLASH.filter(([, label, kw]) => !q || (label + " " + kw).toLowerCase().includes(q));
+    if (!sel.isCollapsed || !n || n.nodeType !== 3 || !$("#ed").contains(n) || n.parentElement.closest("pre, a")) return closeSlash();
+    const before = n.nodeValue.slice(0, sel.anchorOffset);
+    let m, kind, q, items;
+    if ((m = before.match(/(?:^|\s)\/([a-z0-9]{0,15})$/i))) {
+      kind = "block"; q = m[1].toLowerCase();
+      items = SLASH.filter(([, label, kw]) => !q || (label + " " + kw).toLowerCase().includes(q));
+    } else if ((m = before.match(/\[\[([^[\]\n]{0,60})$/))) {
+      kind = "page"; q = m[1];
+      const f = fold(q.trim()), here = N.page && N.page.id;
+      items = N.tree.pages.filter((p) => p.id !== here && (!f || fold(p.title || "").includes(f)))
+        .sort((a, b) => (fold(a.title || "").startsWith(f) ? 0 : 1) - (fold(b.title || "").startsWith(f) ? 0 : 1)).slice(0, 8)
+        .map((p) => ({ page: p }));
+      if (q.trim()) items.push({ create: q.trim() });
+    } else if ((m = before.match(/(?:^|[^\w-])([A-Z][A-Z0-9]{1,14})-(\d{0,7})$/))) {
+      if (!S.issues.some((i) => i.project === m[1])) return closeSlash();
+      kind = "key"; q = m[1] + "-" + m[2];
+      const exact = q.toUpperCase();
+      items = S.issues.filter((i) => i.key.startsWith(exact))
+        .sort((a, b) => (a.key === exact ? -1 : b.key === exact ? 1 : 0) || String(b.updated || "").localeCompare(String(a.updated || "")))
+        .slice(0, 8).map((i) => ({ issue: i }));
+    } else return closeSlash();
     if (!items.length) return closeSlash();
-    const idx = N.slash && N.slash.q === q ? N.slash.idx : 0;
-    N.slash = { node: n, start: sel.anchorOffset - m[1].length - 1, end: sel.anchorOffset, items, q, idx };
+    const idx = N.slash && N.slash.kind === kind && N.slash.q === q ? Math.min(N.slash.idx, items.length - 1) : 0;
+    const len = kind === "block" ? q.length + 1 : kind === "page" ? q.length + 2 : q.length;
+    N.slash = { kind, node: n, start: sel.anchorOffset - len, end: sel.anchorOffset, items, q, idx };
     paintSlash();
+  }
+  function slashRow(it, i, s) {
+    const on = i === s.idx ? "active" : "";
+    if (s.kind === "block") {
+      const [, label, , hint, ic] = it;
+      return `<div class="sl-item ${on}" data-i="${i}"><span class="sl-ic">${esc(ic)}</span><span class="sl-tx"><b>${esc(label)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}</span></div>`;
+    }
+    if (s.kind === "page") {
+      if (it.create) return `<div class="sl-item ${on}" data-i="${i}"><span class="sl-ic">+</span><span class="sl-tx"><b>New page “${esc(it.create)}”</b><span>In ${esc(N.page ? secPath(N.page.section_id) : "")}</span></span></div>`;
+      const p = it.page;
+      return `<div class="sl-item ${on}" data-i="${i}"><span class="sl-ic">${p.icon ? esc(p.icon) : "↗"}</span><span class="sl-tx"><b>${esc(p.title || "(Untitled)")}</b><span>${esc(secPath(p.section_id))}</span></span></div>`;
+    }
+    const x = it.issue;
+    return `<div class="sl-item ${on}" data-i="${i}"><span class="sl-ic sl-key">${esc(x.key.split("-")[0])}</span><span class="sl-tx"><b><span class="mono">${esc(x.key)}</span> ${esc(x.summary || "")}</b><span>${esc([x.type, x.status].filter(Boolean).join(" · "))}</span></span></div>`;
   }
   function paintSlash() {
     const s = N.slash, box = $("#slashMenu");
-    box.innerHTML = `<div class="sl-h">Insert block</div>` + s.items.map(([, label, , hint], i) =>
-      `<div class="sl-item ${i === s.idx ? "active" : ""}" data-i="${i}"><b>${esc(label)}</b><span>${esc(hint)}</span></div>`).join("");
+    const head = { block: "Insert block", page: "Link a page", key: "Jira issue" }[s.kind];
+    let html = `<div class="sl-h">${head}</div>`, group = "";
+    s.items.forEach((it, i) => {
+      if (s.kind === "block" && !s.q && it[5] !== group) { group = it[5]; if (i) html += `<div class="sl-g">${esc(group)}</div>`; }
+      html += slashRow(it, i, s);
+    });
+    box.innerHTML = html;
+    box.classList.toggle("wide", s.kind !== "block");
     $$(".sl-item", box).forEach((el) => { el.onmousedown = (ev) => { ev.preventDefault(); applySlash(+el.dataset.i); }; });
     box.classList.remove("hidden");
+    const act = $(".sl-item.active", box);
+    if (act) act.scrollIntoView({ block: "nearest" });
     const range = document.createRange();
-    range.setStart(s.node, s.start); range.setEnd(s.node, s.end);
-    const r = range.getBoundingClientRect(), z = uiZoom(), h = box.offsetHeight * z;
-    place(box, Math.min(r.left, window.innerWidth - 270 * z), r.bottom + 6 + h > window.innerHeight ? r.top - h - 6 : r.bottom + 6);
+    range.setStart(s.node, Math.max(0, s.start)); range.setEnd(s.node, s.end);
+    const r = range.getBoundingClientRect(), z = uiZoom(), h = box.offsetHeight * z, w = box.offsetWidth * z;
+    place(box, Math.min(r.left, window.innerWidth - w - 10), r.bottom + 6 + h > window.innerHeight ? r.top - h - 6 : r.bottom + 6);
   }
   function closeSlash() { if (N.slash) { N.slash = null; $("#slashMenu").classList.add("hidden"); } }
-  function applySlash(i) {
+  async function applySlash(i) {
     const s = N.slash, item = s.items[i];
     closeSlash();
     const range = document.createRange();
-    range.setStart(s.node, s.start); range.setEnd(s.node, Math.min(s.end, s.node.nodeValue.length));
+    range.setStart(s.node, Math.max(0, s.start)); range.setEnd(s.node, Math.min(s.end, s.node.nodeValue.length));
     const sel = window.getSelection();
     sel.removeAllRanges(); sel.addRange(range);
-    document.execCommand("delete", false, null);  // removes the typed "/word" and keeps Ctrl+Z working
-    exec(item[0]);
+    if (s.kind === "block") {
+      document.execCommand("delete", false, null);  // removes the typed "/word" and keeps Ctrl+Z working
+      exec(item[0]);
+    } else if (s.kind === "key") {
+      const k = item.issue.key;
+      document.execCommand("insertHTML", false, `<a class="jk" href="#" data-key="${esc(k)}">${esc(k)}</a>&nbsp;`);
+      markDirty();
+    } else {
+      let p = item.page;
+      if (item.create) {  // a new page in the open page's section, then the link to it
+        const keep = sel.getRangeAt(0).cloneRange();
+        try {
+          const r = await api("/api/notes/pages", { method: "POST", body: { section_id: N.page.section_id, title: item.create } });
+          p = r.page;
+          await loadTree(); paintTree();
+        } catch (e) { return fail(e); }
+        $("#ed").focus();
+        sel.removeAllRanges(); sel.addRange(keep);
+      }
+      document.execCommand("insertHTML", false, `<a class="pl" href="#" data-page="${p.id}">${esc(p.title || "(Untitled)")}</a>&nbsp;`);
+      markDirty();
+    }
+  }
+
+  // Markdown-style shortcuts at the start of a line, run when space is typed: "# " heading, "- " list, "[] " checklist ...
+  const MD = [[/^#$/, "h1"], [/^##$/, "h2"], [/^###$/, "h3"], [/^[-*]$/, "insertUnorderedList"], [/^1[.)]$/, "insertOrderedList"],
+    [/^\[ ?\]$/, "check"], [/^>$/, "blockquote"], [/^```$/, "pre"], [/^---$/, "insertHorizontalRule"]];
+  function markdownShortcut() {
+    const sel = window.getSelection(), n = sel.anchorNode, ed = $("#ed");
+    if (!sel.isCollapsed || !n || n.nodeType !== 3 || !ed.contains(n)) return false;
+    if (n.parentElement.closest("pre, li, h1, h2, h3, td, th, blockquote, a, .callout")) return false;
+    const blk = curBlock();
+    const r = document.createRange();
+    if (blk) r.setStart(blk, 0); else r.setStart(n, 0);
+    r.setEnd(n, sel.anchorOffset);
+    const typed = r.toString();
+    const hit = MD.find(([re]) => re.test(typed));
+    if (!hit) return false;
+    sel.removeAllRanges(); sel.addRange(r);
+    document.execCommand("delete", false, null);
+    exec(hit[1]);
+    return true;
   }
 
   let bubbleFrame = 0;
@@ -705,6 +918,160 @@
       b.classList.remove("hidden");
       const z = uiZoom(), w = b.offsetWidth * z, h = b.offsetHeight * z;
       place(b, Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8)), r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8);
+    });
+  }
+
+  // ---------------------------------------------------------------- block handle (⋮⋮ left of a line) and copy button on code blocks
+  const H = { blk: null, pre: null, drag: null, frame: 0 };
+  function hideHandles() {
+    ["#blkHandle", "#preCopy", "#blkDrop"].forEach((s) => { const e = $(s); if (e) e.classList.add("hidden"); });
+    H.blk = null; H.pre = null;
+  }
+  // the editor's top-level block at a screen height (the mouse may be in the margin left of the text)
+  function blockAtY(y) {
+    for (const el of $("#ed").children) {
+      const r = el.getBoundingClientRect();
+      if (r.height && y >= r.top - 2 && y <= r.bottom + 2) return el;
+    }
+    return null;
+  }
+  function onEdMove(ev) {
+    if (H.drag) return;
+    cancelAnimationFrame(H.frame);
+    const x = ev.clientX, y = ev.clientY, target = ev.target;
+    H.frame = requestAnimationFrame(() => {
+      const hd = $("#blkHandle"), cp = $("#preCopy");
+      const blk = target === hd ? H.blk : blockAtY(y);
+      const er = $("#ed").getBoundingClientRect();
+      if (blk && x > er.left - 60 && x < er.right + 20) {
+        const r = blk.getBoundingClientRect(), z = uiZoom();
+        const lh = Math.min(r.height, parseFloat(getComputedStyle(blk).lineHeight) * z || 24);
+        H.blk = blk;
+        hd.classList.remove("hidden");
+        place(hd, r.left - 26 * z, r.top + lh / 2 - 11 * z);
+      } else if (target !== hd) { hd.classList.add("hidden"); H.blk = null; }
+      const pre = target.closest && target.closest("#ed pre");
+      if (pre || target === cp) {
+        if (pre) H.pre = pre;
+        const r = H.pre.getBoundingClientRect(), z = uiZoom();
+        cp.classList.remove("hidden");
+        place(cp, r.right - cp.offsetWidth * z - 6, r.top + 6);
+      } else { cp.classList.add("hidden"); H.pre = null; }
+    });
+  }
+  function caretInto(el, all) {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    if (!all) r.collapse(true);
+    const sel = window.getSelection();
+    sel.removeAllRanges(); sel.addRange(r);
+  }
+  // turn a whole block into another kind (lists are un-listed first, boxes unwrapped)
+  function turnInto(blk, cmd) {
+    const ed = $("#ed");
+    ed.focus();
+    if (blk.classList.contains("callout")) {
+      if (cmd.startsWith("callout-")) { blk.className = "callout " + cmd.slice(8); markDirty(); return; }
+      const d = document.createElement("div");
+      d.innerHTML = blk.innerHTML || "<br>";
+      blk.replaceWith(d); blk = d;
+    }
+    if (cmd.startsWith("callout-")) {
+      const box = document.createElement("div");
+      box.className = "callout " + cmd.slice(8);
+      box.innerHTML = /^(P|DIV|H[1-3]|BLOCKQUOTE)$/.test(blk.tagName) ? (blk.innerHTML || "<br>") : blk.outerHTML;
+      blk.replaceWith(box);
+      markDirty();
+      return;
+    }
+    const list = /^(UL|OL)$/.test(blk.tagName) ? blk : null;
+    if (list) {
+      if (cmd === "check") { caretInto(list.querySelector("li") || list); if (list.tagName === "OL") document.execCommand("insertUnorderedList", false, null); makeChecklist(); markDirty(); return; }
+      const listCmd = list.tagName === "OL" ? "insertOrderedList" : "insertUnorderedList";
+      if (cmd === listCmd && !list.classList.contains("check")) return;
+      list.classList.remove("check");
+      caretInto(list, true);
+      document.execCommand(listCmd, false, null);  // back to plain lines
+      if (cmd === "insertUnorderedList" || cmd === "insertOrderedList") document.execCommand(cmd, false, null);
+      else document.execCommand("formatBlock", false, cmd);
+      markDirty();
+      return;
+    }
+    caretInto(blk, true);
+    if (cmd === "check") makeChecklist();
+    else if (cmd === "insertUnorderedList" || cmd === "insertOrderedList") document.execCommand(cmd, false, null);
+    else document.execCommand("formatBlock", false, cmd);
+    markDirty();
+  }
+  function blockMenu() {
+    const blk = H.blk;
+    if (!blk) return;
+    const turn = [["p", "Text"], ["h1", "Heading 1"], ["h2", "Heading 2"], ["h3", "Heading 3"], ["insertUnorderedList", "Bulleted list"],
+      ["insertOrderedList", "Numbered list"], ["check", "Checklist"], ["blockquote", "Quote"], ["pre", "Code / log block"],
+      ["callout-info", "Info box"], ["callout-warn", "Warning box"], ["callout-bad", "Error box"], ["callout-ok", "Success box"]];
+    const done = () => { markDirty(); hideHandles(); outlineSoon(); };
+    showMenu($("#blkHandle"), [
+      { hint: "Turn into" },
+      ...turn.map(([c, l]) => ({ label: l, onClick: () => { turnInto(blk, c); hideHandles(); outlineSoon(); } })),
+      "sep",
+      { label: "Move up", onClick: () => { const p = blk.previousElementSibling; if (p) { p.before(blk); done(); } } },
+      { label: "Move down", onClick: () => { const n = blk.nextElementSibling; if (n) { n.after(blk); done(); } } },
+      { label: "Duplicate", icon: "file", onClick: () => { blk.after(blk.cloneNode(true)); done(); } },
+      { label: "Delete block", icon: "trash", onClick: () => { blk.remove(); if (!$("#ed").children.length) $("#ed").innerHTML = ""; done(); } },
+    ]);
+  }
+  function bindBlocks() {
+    const box = $("#edBox"), hd = $("#blkHandle"), cp = $("#preCopy"), drop = $("#blkDrop"), ed = $("#ed");
+    box.addEventListener("mousemove", onEdMove, { passive: true });
+    box.addEventListener("mouseleave", (ev) => { if (ev.relatedTarget !== hd && ev.relatedTarget !== cp) hideHandles(); });
+    hd.addEventListener("mouseleave", (ev) => { if (!box.contains(ev.relatedTarget)) hideHandles(); });
+    hd.onclick = (ev) => { ev.stopPropagation(); blockMenu(); };
+    cp.onmousedown = (ev) => ev.preventDefault();
+    cp.onclick = async () => {
+      if (!H.pre) return;
+      const text = H.pre.innerText;
+      try { await navigator.clipboard.writeText(text); }
+      catch (e) {  // older WebView: copy through a hidden text area
+        const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
+        document.execCommand("copy"); t.remove();
+      }
+      toast("Copied");
+    };
+    hd.addEventListener("dragstart", (ev) => {
+      if (!H.blk) { ev.preventDefault(); return; }
+      H.drag = H.blk;
+      ev.dataTransfer.effectAllowed = "move";
+      ev.dataTransfer.setData("text/plain", "");
+      try { ev.dataTransfer.setDragImage(H.blk, 0, 10); } catch (e) { /* default image */ }
+      H.drag.classList.add("blk-dragging");
+    });
+    const where = (ev) => {  // [block, before?] for the drop line
+      const b = blockAtY(ev.clientY) || ed.lastElementChild;
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return [b, ev.clientY < r.top + r.height / 2];
+    };
+    box.addEventListener("dragover", (ev) => {
+      if (!H.drag) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "move";
+      const w = where(ev);
+      if (!w) return;
+      const r = w[0].getBoundingClientRect(), z = uiZoom();
+      drop.classList.remove("hidden");
+      drop.style.width = r.width / z + "px";
+      place(drop, r.left, (w[1] ? r.top : r.bottom) - 1);
+    });
+    box.addEventListener("drop", (ev) => {
+      if (!H.drag) return;
+      ev.preventDefault();
+      const w = where(ev), b = H.drag;
+      if (w && w[0] !== b) { if (w[1]) w[0].before(b); else w[0].after(b); markDirty(); outlineSoon(); }
+    });
+    hd.addEventListener("dragend", () => {
+      if (H.drag) H.drag.classList.remove("blk-dragging");
+      H.drag = null;
+      hideHandles();
     });
   }
 
@@ -826,6 +1193,8 @@
     ed.addEventListener("paste", onPaste);
     ed.addEventListener("blur", () => { linkKeys(ed); });
     ed.addEventListener("keydown", (ev) => {
+      if (H.blk || H.pre) hideHandles();  // typing hides the block handle
+      if (ev.key === " " && !N.slash && !ev.ctrlKey && !ev.altKey && markdownShortcut()) { ev.preventDefault(); outlineSoon(); return; }
       if (N.slash) {  // "/" menu open: arrows choose, Enter/Tab insert, Esc closes
         const n = N.slash.items.length;
         if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); N.slash.idx = (N.slash.idx + (ev.key === "ArrowDown" ? 1 : n - 1)) % n; paintSlash(); return; }
@@ -877,6 +1246,7 @@
       if (a && (ev.ctrlKey || ev.metaKey)) {
         ev.preventDefault();
         if (a.classList.contains("jk")) openKey(a.dataset.key);
+        else if (a.classList.contains("pl")) { if (N.tree.pages.some((p) => p.id === +a.dataset.page)) openPage(+a.dataset.page); else toast("This page was deleted", true); }
         else if (/^https?:/i.test(a.getAttribute("href") || "")) openExternal(a.getAttribute("href"));
       }
     });
@@ -885,15 +1255,28 @@
       b.onclick = async () => { await exec(b.dataset.cmd); updateBubble(); };
     });
     ed.addEventListener("input", updateSlash);
+    ed.addEventListener("input", outlineSoon);
     ed.addEventListener("blur", () => { closeSlash(); updateBubble(); });
     ed.addEventListener("mousedown", closeSlash);
     document.addEventListener("selectionchange", () => { if (S.view === "notes") updateBubble(); });
-    $("#edBox").addEventListener("scroll", () => { closeSlash(); updateBubble(); }, { passive: true });
+    let outlineFrame = 0;
+    $("#edBox").addEventListener("scroll", () => {
+      closeSlash(); updateBubble(); hideHandles();
+      cancelAnimationFrame(outlineFrame); outlineFrame = requestAnimationFrame(markOutline);
+    }, { passive: true });
+    bindBlocks();
+    $("#edHome").onclick = async () => {
+      await flush();
+      try { localStorage.removeItem("pf." + LAST); } catch (e) { /* ignore */ }
+      closePage();
+    };
+    $("#edOutlineBtn").onclick = () => { store.set("notes.outline", !store.get("notes.outline", true)); paintOutline(); };
     $("#nbFind").onclick = () => window.pfSearch();
     $("#treeHide").onclick = toggleTree;
     $("#treeShow").onclick = toggleTree;
     $("#edFocus").onclick = () => toggleFocus();
     $("#edPop").onclick = () => { if (N.page) popOut(N.page.id); };
+    $("#edTasks").onclick = toTasks;
     $("#edTop").onclick = () => { if (N.page) toggleTop(); };
     $("#edPin").onclick = () => { if (N.page) { const p = N.tree.pages.find((x) => x.id === N.page.id) || {}; setLook(N.page.id, { pinned: !p.pinned }); } };
     $("#edIcon").onclick = (ev) => { if (N.page) iconPicker(ev.currentTarget, N.page.id); };
@@ -910,6 +1293,37 @@
   }
 
   // ---------------------------------------------------------------- note windows
+  // open checklist lines of the page -> tasks (lines sent before are left out; the server keeps that list)
+  async function toTasks() {
+    if (!N.page) return;
+    await flush();
+    const pid = N.page.id;
+    const items = $$("#ed ul.check li").filter((li) => li.dataset.checked !== "1")
+      .map((li) => li.textContent.replace(/\s+/g, " ").trim().slice(0, 300)).filter(Boolean);
+    let sent;
+    try { sent = new Set((await api(`/api/notes/pages/${pid}/tasks`)).sent); } catch (e) { return fail(e); }
+    const fresh = [...new Set(items)].filter((t) => !sent.has(t));
+    if (!fresh.length) {
+      toast(items.length ? "These checklist items are already in Tasks." : "No open checklist item on this page. Type / › Checklist to add one.", !items.length);
+      return;
+    }
+    const v = await formModal({
+      title: "Send to Tasks",
+      text: `${fresh.length} open checklist item${fresh.length === 1 ? "" : "s"}${sent.size ? ` (${sent.size} sent before)` : ""}. Each becomes a task linked to this page; a Jira key in the line links the task to that issue.`,
+      fields: fresh.map((t, n) => ({ name: "i" + n, label: t, type: "checkbox", value: true })), ok: "Send", wide: true,
+    });
+    if (!v) return;
+    const pick = fresh.filter((t, n) => v["i" + n]);
+    if (!pick.length) return;
+    try {
+      const r = await api(`/api/notes/pages/${pid}/tasks`, { method: "POST", body: { items: pick } });
+      if (typeof S !== "undefined") S.tasksOpen = r.open_count;
+      if (window.Tasks) window.Tasks.invalidate();
+      if (typeof renderNav === "function" && !N.win) renderNav();
+      toast(`${r.created} task${r.created === 1 ? "" : "s"} added to Tasks`);
+    } catch (e) { fail(e); }
+  }
+
   async function popOut(pid) {
     await flush();
     try {
@@ -970,7 +1384,7 @@
     try {
       const r = await api("/api/issues?keys=" + encodeURIComponent(keys.join(",")));
       const have = new Set(S.issues.map((i) => i.key));
-      r.issues.forEach((i) => { if (!have.has(i.key)) S.issues.push(i); });
+      S.issues = S.issues.concat(r.issues.filter((i) => !have.has(i.key)));  // a new array: visibleIssues() is memoized on it
       if (N.page) { paintKeys(N.page.keys || []); linkKeys($("#ed")); }
     } catch (e) { /* chips stay plain */ }
   }
@@ -1003,11 +1417,25 @@
       let last = null;
       try { last = +localStorage.getItem("pf." + LAST); } catch (e) { /* ignore */ }
       if (last && N.tree.pages.some((p) => p.id === last) && !N.page) openPage(last);
+      else paintHome();
       return;
     }
     // called again after unrelated refreshes (e.g. a sync): keep the editor, refresh statuses only
     if (N.page) paintKeys(N.page.keys || []);
   }
 
-  window.Notes = { show, openPage, newPage, quickOpen, flush, showWindow, popOut };
+  // the AI agent bridge (another process) wrote notes: re-read the tree, and the open page if it changed
+  // (never over unsaved typing; the next save keeps this window's version, as with two windows)
+  async function external() {
+    if (!N.mounted) return;
+    await loadTree();
+    paintTree();
+    if (!N.page) paintHome();
+    const tp = N.page && N.tree.pages.find((p) => p.id === N.page.id);
+    if (!tp || tp.updated === N.page.updated) return;
+    if (!N.dirty && !N.saving) await reloadCurrent();
+    else toast("The AI agent changed this page while you were typing. Your next save keeps your version.", true);
+  }
+
+  window.Notes = { show, openPage, newPage, quickOpen, flush, showWindow, popOut, external };
 })();

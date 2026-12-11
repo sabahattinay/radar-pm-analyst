@@ -1,0 +1,99 @@
+/* "Calm" style (Settings › Appearance › Style), 0.45: a low-glare desk for long working days.
+   Built on the soft style's flat components (soft.css rules match data-style="calm" too); this file adds its own
+   colours (a tinted page, lighter content surfaces, desaturated status colours), Inter with tabular numbers and
+   quieter structure: tone, not lines, separates surfaces. The tone choices of the other styles do not apply here. */
+
+:root[data-style="calm"] {
+  --font: "InterVariable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --radius: 10px; --radius-sm: 6px;
+  --shadow-sm: none;
+  --shadow: 0 1px 2px rgba(20, 24, 30, .05), 0 4px 12px rgba(20, 24, 30, .06);
+  --shadow-lg: 0 18px 48px rgba(20, 24, 30, .18);
+}
+:root[data-style="calm"][data-theme="light"] {
+  --bg: #f3f4f2; --bg-2: #e9ebe8; --panel: #fbfbfa; --panel-2: #f6f7f5; --hover: #eceeeb;
+  --side: #eef0ed;
+  --text: #1c2124; --text-2: #3d4549; --muted: #5f686d;
+  --border: #e1e4e0; --border-2: #cdd2cd;
+  --blue: #2f5f9e; --blue-soft: rgba(47, 95, 158, .12);
+  --ok: #2c7a4b; --ok-soft: rgba(44, 122, 75, .12);
+  --warn: #8a5a12; --warn-soft: rgba(176, 120, 30, .14);
+  --bad: #b03a3a; --bad-soft: rgba(176, 58, 58, .11);
+  --purple: #6a4fb0; --purple-soft: rgba(106, 79, 176, .11);
+  --teal: #1f7272; --teal-soft: rgba(31, 114, 114, .12);
+  --gray: #59626a; --gray-soft: rgba(89, 98, 106, .11);
+  --on-status: #ffffff;
+}
+:root[data-style="calm"][data-theme="dark"] {
+  --bg: #16191b; --bg-2: #111315; --panel: #1c2023; --panel-2: #212629; --hover: #262b2f;
+  --side: #131618;
+  --text: #e3e6e6; --text-2: #c0c6c8; --muted: #8e979b;
+  --border: #272c30; --border-2: #343a3f;
+  --blue: #86aee0; --blue-soft: rgba(134, 174, 224, .15);
+  --ok: #7cc49a; --ok-soft: rgba(124, 196, 154, .14);
+  --warn: #e0b46a; --warn-soft: rgba(224, 180, 106, .14);
+  --bad: #e88a8a; --bad-soft: rgba(232, 138, 138, .14);
+  --purple: #b9a3ec; --purple-soft: rgba(185, 163, 236, .15);
+  --teal: #7cc7c2; --teal-soft: rgba(124, 199, 194, .14);
+  --gray: #a3acb0; --gray-soft: rgba(163, 172, 176, .13);
+  --on-status: #101315;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 18px rgba(0, 0, 0, .28);
+  --shadow-lg: 0 22px 60px rgba(0, 0, 0, .55);
+}
+/* with the blue accent, Calm uses a quieter teal-blue */
+:root[data-style="calm"][data-theme="light"][data-accent="blue"] { --accent: #2f6f8f; }
+:root[data-style="calm"][data-theme="dark"][data-accent="blue"] { --accent: #7fb4cf; --on-accent: #0c1418; }
+
+/* ---- type: one scale, tabular numbers everywhere (counts, dates, effort line up) */
+:root[data-style="calm"] body { font-size: 13.5px; line-height: 1.5; letter-spacing: -.004em; font-feature-settings: "cv11", "ss01", "tnum"; }
+:root[data-style="calm"] .topbar { padding: 18px 30px 6px; }
+:root[data-style="calm"] .topbar h1 { font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+:root[data-style="calm"] .view { --view-pt: 14px; padding: 14px 30px 40px; }
+:root[data-style="calm"][data-density="compact"] .view { --view-pt: 10px; padding: 10px 22px 30px; }
+
+/* ---- sidebar: active item is a lifted surface, the icon carries the accent */
+:root[data-style="calm"] .side, :root[data-style="calm"] .sidebar { border-right-color: transparent; }
+:root[data-style="calm"] .nav button { font-weight: 500; padding: 7px 11px; }
+:root[data-style="calm"] .nav button.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+:root[data-style="calm"] .nav button.active svg { color: var(--accent); }
+:root[data-style="calm"] .nav button.active::before { display: none; }
+:root[data-style="calm"] .nav-g { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; }
+
+/* ---- surfaces: tone, not lines (light); a faint edge keeps them apart in dark */
+:root[data-style="calm"][data-theme="light"] .panel, :root[data-style="calm"][data-theme="light"] .stat,
+:root[data-style="calm"][data-theme="light"] .pkg-card, :root[data-style="calm"][data-theme="light"] .kcard,
+:root[data-style="calm"][data-theme="light"] .bcard, :root[data-style="calm"][data-theme="light"] .pkg-hist,
+:root[data-style="calm"][data-theme="light"] .hide-list { border-color: transparent; }
+:root[data-style="calm"] .panel { border-radius: 12px; }
+:root[data-style="calm"] .pkg-card, :root[data-style="calm"] .kcard, :root[data-style="calm"] .bcard { transition: box-shadow .14s, border-color .14s; }
+:root[data-style="calm"] .pkg-card:hover, :root[data-style="calm"] .kcard:hover, :root[data-style="calm"] .bcard:hover { box-shadow: var(--shadow); }
+:root[data-style="calm"] .bcard, :root[data-style="calm"] .kcard { border-radius: 10px; padding: 10px 12px; }
+
+/* ---- tables: rows on the page, a header that stays put with a soft edge */
+:root[data-style="calm"] .grid th { background: var(--bg); font-size: 12px; font-weight: 550; box-shadow: 0 1px 0 var(--border); }
+:root[data-style="calm"] .grid td { padding-top: 9px; padding-bottom: 9px; }
+:root[data-style="calm"][data-density="compact"] .grid td { padding-top: 6px; padding-bottom: 6px; }
+:root[data-style="calm"] .grid td.k { color: var(--text-2); font-weight: 550; font-size: 12px; }
+
+/* ---- badges: only statuses are pills; the type is neutral text with a small coloured square */
+:root[data-style="calm"] [class*="st-"].badge, :root[data-style="calm"] [class*="rs-"].badge { border-radius: 999px; padding: 1px 8px; font-weight: 550; }
+:root[data-style="calm"] .typeic { color: var(--text-2); font-weight: 550; display: inline-flex; align-items: center; gap: 6px; }
+:root[data-style="calm"] .typeic::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--gray); flex: none; }
+:root[data-style="calm"] .typeic.t-bug::before { background: var(--bad); }
+:root[data-style="calm"] .typeic.t-story::before { background: var(--ok); }
+:root[data-style="calm"] .typeic.t-task::before { background: var(--blue); }
+
+/* ---- controls */
+:root[data-style="calm"] .btn { font-weight: 550; }
+:root[data-style="calm"] .chips button.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+:root[data-style="calm"] input, :root[data-style="calm"] select, :root[data-style="calm"] textarea { background: var(--panel); }
+:root[data-style="calm"] .bq { background: var(--panel); }
+:root[data-style="calm"] .drawer { background: var(--panel); }
+
+/* ---- the preview tile in Settings › Appearance */
+.ap-style .ap-mock.calm { border-radius: 9px; border-color: transparent; }
+.ap-style .ap-mock.calm .ms { border-right: 0; }
+.ap-style .ap-mock.calm .ms i:first-child { background: var(--m-text); opacity: .25; height: 7px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--accent); }
+.ap-style .ap-mock.calm .mc { border: 0; border-radius: 6px; }
+.ap-style .ap-mock.calm .mc i { opacity: .6; }
+.ap-row.ap-off { opacity: .55; }

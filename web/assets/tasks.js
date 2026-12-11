@@ -291,6 +291,7 @@
     const run = T.session && T.session.task_id === t.id ? T.session : null;
     const meta = [
       dueChip(t),
+      window.Rem ? window.Rem.chip(t.id) : "",
       p ? `<span class="badge c-${esc(p.color)} kproj"><span class="tagdot"></span>${esc(p.name)}</span>` : "",
       ...tags.map(tagBadge),
       cl.length ? `<span class="kmini ${cdone === cl.length ? "ok" : ""}" title="Checklist">${icon("check")}${cdone}/${cl.length}</span>` : "",
@@ -537,7 +538,8 @@
       "sep",
       ...(t.archived ? [] : [{ label: "Due date", icon: "clock", right: "›", onClick: () => dueMenu(anchor, t) },
         { label: "Priority", icon: "alert", right: "›", onClick: () => prioMenu(anchor, t) },
-        { label: t.recur ? `Repeat: ${QX().recurLabel(t.recur)}` : "Repeat", icon: "refresh", right: "›", onClick: () => repeatMenu(anchor, t) }]),
+        { label: t.recur ? `Repeat: ${QX().recurLabel(t.recur)}` : "Repeat", icon: "refresh", right: "›", onClick: () => repeatMenu(anchor, t) },
+        { label: "Remind me…", icon: "bell", onClick: () => window.Rem.forTask(t) }]),
       ...(t.archived ? [] : [{ label: "Move to column", icon: "board", right: "›", onClick: () => showMenu(anchor, [{ hint: "Move to column" },
         ...T.columns.filter((c) => c.id !== t.column_id).map((c) => ({ label: c.name, onClick: () => moveTo(id, c.id, {}) }))]) }]),
       { label: "Project", icon: "folder", right: "›", onClick: () => projectMenu(anchor, t) },
@@ -1142,6 +1144,53 @@
     return [...days.entries()];
   }
 
+  // test cases of the linked issue (same records as the issue panel's Test cases tab)
+  function testsSection(t) {
+    const tests = t.tests || [];
+    const n = { pass: 0, fail: 0, blocked: 0, todo: 0 };
+    tests.forEach((x) => { n[x.result] = (n[x.result] || 0) + 1; });
+    const sum = ["pass", "fail", "blocked", "todo"].filter((r) => n[r]).map((r) => `<span class="badge rs-${r}">${RESULT[r]} ${n[r]}</span>`).join("");
+    return `<div class="sec">
+        <div class="sec-h"><h4>${icon("flask")}Test cases <span class="muted">${esc(t.issue_key)}</span></h4><div class="right"><span class="tsum">${sum}</span>
+          <button class="btn small-btn ghost" id="tdTestsOpen" title="Steps, expected result, bug link, note">Full view</button></div></div>
+        <div id="tdTests">${tests.map((x, i) => `<div class="td-test" data-t="${x.id}">
+          <span class="muted small td-tn">${i + 1}</span>
+          <select class="td-tres rs-${esc(x.result)}">${["todo", "pass", "fail", "blocked"].map((r) => `<option value="${r}" ${x.result === r ? "selected" : ""}>${RESULT[r]}</option>`).join("")}</select>
+          <span class="grow td-tt" title="${esc(x.steps || x.title)}">${esc(x.title || "(Untitled)")}</span>
+          <span class="muted small">${esc(x.env || "")}</span>
+          ${x.bug_url ? `<a class="icon-btn" href="${esc(x.bug_url)}" target="_blank" rel="noopener" title="Bug">${icon("external")}</a>` : ""}</div>`).join("")
+          || `<div class="muted small">No test cases yet. Type a title below, or ask your AI agent to add them from a document.</div>`}</div>
+        <input id="tdTestNew" placeholder="Add test case · Enter" autocomplete="off" style="width:100%;margin-top:6px">
+      </div>`;
+  }
+
+  function bindTests(t) {
+    const box = $("#tdTests");
+    if (!box) return;
+    $("#tdTestsOpen").onclick = async () => { setDrawerTab("tests"); await openIssue(t.issue_key); };
+    $$(".td-tres", box).forEach((sel) => sel.onchange = async () => {
+      const row = sel.closest(".td-test");
+      try {
+        await api(`/api/tests/${row.dataset.t}`, { method: "PATCH", body: { result: sel.value } });
+        sel.className = `td-tres rs-${sel.value}`;
+        stale(t.issue_key);
+        refreshTaskDrawer();
+      } catch (e) { fail(e); }
+    });
+    $("#tdTestNew").onkeydown = async (ev) => {
+      const title = ev.target.value.trim();
+      if (ev.key !== "Enter" || !title) return;
+      ev.preventDefault();
+      ev.target.disabled = true;
+      try {
+        await api(`/api/issues/${encodeURIComponent(t.issue_key)}/tests`, { method: "POST", body: { title, env: "TEST" } });
+        stale(t.issue_key);
+        await refreshTaskDrawer();
+        const n = $("#tdTestNew"); if (n) n.focus();
+      } catch (e) { fail(e); ev.target.disabled = false; }
+    };
+  }
+
   function renderTaskDrawer(t, keepScroll) {
     const box = $("#drawerBody");
     const scroll = keepScroll ? box.scrollTop : 0;
@@ -1166,6 +1215,7 @@
         <dt>Priority</dt><dd><div class="seg td-prio">${[1, 2, 3, 4].map((p) => `<button data-p="${p}" class="pr${p} ${(t.priority || 4) === p ? "on" : ""}" title="${PRIO_NAME[p]}">${p === 4 ? "None" : "P" + p}</button>`).join("")}</div></dd>
         <dt>Repeat</dt><dd><button class="btn small-btn" id="tdRepeat">${icon("refresh")}${t.recur ? esc(QX().recurLabel(t.recur)) : "Does not repeat"}</button>
           ${t.recur ? `<button class="btn small-btn ghost" id="tdSkip" title="Move to the next date without ticking">Skip this one</button>` : ""}</dd>
+        ${window.Rem ? window.Rem.taskRow(t) : ""}
         <dt>Estimate</dt><dd><input id="tdEst" type="number" min="0" step="15" value="${t.estimate_min == null ? "" : t.estimate_min}" placeholder="min" style="width:90px"> <span class="muted small">min</span></dd>
         <dt>Created</dt><dd>${fmtDateTime(t.created)}</dd>
         ${t.done_at ? `<dt>Finished</dt><dd>${fmtDateTime(t.done_at)}</dd>` : ""}
@@ -1201,6 +1251,8 @@
           <button class="icon-btn cl-del" title="Delete">${icon("x")}</button></div>`).join("")}</div>
         <input id="tdClNew" placeholder="Add step · Enter" autocomplete="off" style="width:100%;margin-top:6px">
       </div>
+      ${t.issue_key ? testsSection(t) : ""}
+      ${t.issue_key ? fuSection(t.followups, t.issue_key) : ""}
 
       <div class="sec">
         <div class="sec-h"><h4>${icon("note")}Note</h4><div class="right"><span class="saved" id="tdNoteSaved">Saved</span></div></div>
@@ -1244,6 +1296,7 @@
 
   function bindTaskDrawer(t) {
     const id = t.id;
+    if (window.Rem) window.Rem.bindTaskRow($("#drawerBody"), t);
     const save = async (body, flashEl) => {
       try { const fresh = await patch(id, body); if (flashEl) flash($(flashEl)); return fresh; } catch (e) { fail(e); return null; }
     };
@@ -1332,6 +1385,8 @@
         saveCl(true);
       });
     });
+    bindTests(t);
+    bindFuSection($("#drawerBody"), t.issue_key, refreshTaskDrawer);
     $("#tdClNew").onkeydown = async (ev) => {
       if (ev.key !== "Enter" || !ev.target.value.trim()) return;
       ev.preventDefault();
@@ -1585,6 +1640,7 @@
     const sum = t.issue_key ? jiraSummary(t, keys) : "";
     const meta = [
       dueChip(t, { timeOnly: opts.timeOnly }),
+      window.Rem ? window.Rem.chip(t.id) : "",
       t.issue_key ? jiraBadge(t.issue_key, keys, t) : "",
       notReady(t, keys) ? notReadyBadge(t, keys) : "",
       t.issue_key && jiraClosed(t, keys) ? closedBadge() : "",
@@ -1850,5 +1906,14 @@
 
   const projects = () => (T.loaded ? T.projects : null);
   function setProjects(list) { T.projects = list; if (T.mounted && S.view === "tasks") paintBar(); }
-  window.Tasks = { show, newTask, openTask, refreshTaskDrawer, invalidate, reveal, projects, setProjects, added };
+  // a reminder of this card changed: its bell mark is redrawn (only this card)
+  function repaintTask(id) { const t = T.loaded && T.mounted && S.view === "tasks" ? byId(id) : null; if (t) putTask(t); }
+  // the AI agent bridge (another process) changed cards: re-read the board (not loaded yet: the next visit loads it)
+  async function external() {
+    if (!T.loaded) return;
+    T.archive = null;
+    await loadBoard();
+    if (T.mounted && S.view === "tasks") refreshView();
+  }
+  window.Tasks = { show, newTask, openTask, refreshTaskDrawer, invalidate, reveal, projects, setProjects, added, repaintTask, external };
 })();

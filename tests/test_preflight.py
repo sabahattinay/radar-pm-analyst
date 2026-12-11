@@ -161,6 +161,14 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("gizli iç not", page)
         self.assertIn("gizli iç not", report.package_html(self.pid, include_notes=True))
 
+    def test_effort_note_and_document_in_report(self):
+        store.set_effort("DEMO-1", "given", "2,5", doc="Sprint 5 <b>", note="yalnız BE; mobil ayrı")
+        page = report.package_html(self.pid)
+        self.assertIn("2.5 md", page)
+        self.assertIn("Sprint 5 &lt;b&gt;", page)  # the effort document always shows, escaped
+        self.assertNotIn("yalnız BE; mobil ayrı", page)  # the note is private like the issue notes
+        self.assertIn("yalnız BE; mobil ayrı", report.package_html(self.pid, include_notes=True))
+
     def test_csv(self):
         data = report.package_csv(self.pid)
         self.assertTrue(data.startswith("﻿"))
@@ -265,6 +273,8 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(self.post({"appearance": {"style": "classic"}}).status_code, 200)
         self.assertEqual(config.load()["appearance"]["style"], "classic")  # a chosen style stays
         self.assertEqual(self.post({"appearance": {"style": "fancy"}}).status_code, 400)
+        self.assertEqual(self.post({"appearance": {"style": "calm"}}).status_code, 200)  # 0.45
+        self.assertIn('data-style="calm"', self.page())  # first frame already in the chosen style
 
     def test_system_mode_starts_dark_until_the_page_decides(self):
         self.post({"appearance": {"mode": "system"}})

@@ -286,6 +286,7 @@
           return `<div class="ag-row cc-${esc(e.cal.color)} b-${esc(e.busy)} ${!multi && e.e.getTime() < now ? "done" : ""}" data-ev="${e.id}">
             <span class="ag-t">${time}</span><i class="ag-dot"></i>
             <span class="ag-main"><b>${esc(e.title)}</b>${e.location ? `<span class="muted small">${esc(e.location)}</span>` : ""}</span>
+            ${e.note_page ? `<span class="ag-note" title="Has a meeting note">${icon("note")}</span>` : ""}
             ${e.busy !== "busy" ? `<span class="muted small">${esc(BUSY[e.busy] || "")}</span>` : ""}
             ${e.join_url ? `<button class="btn small-btn" data-join="${esc(e.join_url)}">Join</button>` : ""}</div>`;
         }).join("") : `<div class="muted small ag-none">No meetings</div>`}</div>`;
@@ -331,7 +332,8 @@
       ${e.location ? `<div class="cp-row">${icon("pin")}<span>${richText(e.location)}</span></div>` : ""}
       ${e.organizer ? `<div class="cp-row muted small"><span>Organizer: ${esc(e.organizer)}</span></div>` : ""}
       <div class="cp-row muted small"><span>${esc(e.cal.name)} · ${esc(BUSY[e.busy] || "Busy")}</span></div>
-      ${e.join_url ? `<div class="cp-row"><button class="btn primary" data-join="${esc(e.join_url)}">${icon("external")}Join ${/teams\.microsoft/.test(e.join_url) ? "Teams meeting" : /meet\.google/.test(e.join_url) ? "Google Meet" : "online meeting"}</button></div>` : ""}
+      <div class="cp-row cp-acts">${e.join_url ? `<button class="btn primary" data-join="${esc(e.join_url)}">${icon("external")}Join ${/teams\.microsoft/.test(e.join_url) ? "Teams meeting" : /meet\.google/.test(e.join_url) ? "Google Meet" : "online meeting"}</button>` : ""}
+        <button class="btn" data-note title="${e.note_page ? "Open the note page of this meeting" : "Start a note page for this meeting in Notes › Meetings; send its action items to Tasks from there"}">${icon("note")}${e.note_page ? "Open meeting note" : "Meeting note"}</button></div>
       ${e.description ? `<div class="cp-desc">${richText(e.description)}</div>` : ""}`;
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
@@ -344,6 +346,7 @@
       if (ev.target.closest("[data-close]")) return closePop();
       const j = ev.target.closest("[data-join]");
       if (j) return openExternal(j.dataset.join);
+      if (ev.target.closest("[data-note]")) { closePop(); return openMeetingNote(e); }
       const k = ev.target.closest("[data-key]");
       if (k) {
         closePop();
